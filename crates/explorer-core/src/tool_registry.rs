@@ -206,6 +206,11 @@ fn default_enabled(id: &str) -> bool {
     )
 }
 
+pub(crate) fn enabled(core: &ExplorerCore, id: &str) -> Result<bool, String> {
+    let prefs = storage::load(&core.config_dir, "tool-registry", json!({}))?;
+    Ok(prefs[id].as_bool().unwrap_or_else(|| default_enabled(id)))
+}
+
 fn keywords(id: &str) -> &'static str {
     match id {
         "duplicates" => "buscar detectar archivos idénticos",

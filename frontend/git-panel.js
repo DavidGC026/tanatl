@@ -32,12 +32,26 @@ export async function show(ctx,folder,refresh=false) {
     ctx.status('La carpeta está fuera de un repositorio.');
     ctx.action('Inicializar repositorio aquí',()=>change('init','¿Inicializar un repositorio'));
     const url=field(ctx.body,'URL HTTPS o SSH'),folderName=field(ctx.body,'Nombre de la carpeta nueva');
-    ctx.action('Clonar repositorio',()=>change('clone','¿Clonar en '+folderName.value,{url:url.value.trim(),folder:folderName.value}));
+    ctx.action('Clonar repositorio',()=>change('clone','¿Clonar con los gestores de credenciales, SSH y filtros de tu configuración en '+folderName.value,{url:url.value.trim(),folder:folderName.value}));
     return;
   }
   ctx.status(repo.summary);
   if(repo.upstream)ctx.status(repo.upstream+' · '+repo.ahead+' por enviar · '+repo.behind+' por incorporar según las referencias locales');
   ctx.action('Actualizar estado local',reload);
+  if(repo.trusted){
+    ctx.action('Revocar confianza',async()=>{
+      await query('gitTrust',root,{root,enabled:false});
+      if(active())await reload();
+    });
+  }else{
+    ctx.status('Puedes consultar las referencias y el historial. Autorizar el repositorio habilita las comprobaciones del árbol de trabajo y las operaciones Git. Git puede ejecutar filtros y programas de la configuración del repositorio.');
+    ctx.action('Confiar durante esta sesión',async()=>{
+      if(!await uiConfirm('¿Autorizar la configuración Git de '+root+' durante esta sesión? Las operaciones confirmadas pueden ejecutar hooks, filtros y gestores de credenciales.',{title:'Confianza del repositorio'}))return;
+      await query('gitTrust',root,{root,enabled:true,confirmed:true});
+      if(active())await reload();
+    });
+  }
+
   async function detail(opts,title) {
     const response=await query('gitDetail',root,opts);
     if(!active())return;
@@ -53,6 +67,7 @@ export async function show(ctx,folder,refresh=false) {
       });
     } else ctx.body.append(el('pre',response.text||'Sin diferencias de texto.'));
   }
+  if(repo.trusted){
   const files=group(ctx.body,'Cambios e ignorados · '+repo.count);
   if(repo.count>repo.rows.length)files.append(el('p','Se muestran los primeros '+repo.rows.length+' archivos.'));
   for(const row of repo.rows) {
@@ -70,6 +85,7 @@ export async function show(ctx,folder,refresh=false) {
     }
     files.append(line);
   }
+  }
   const commits=group(ctx.body,'Historial de commits');
   for(const [oid,who,when,title] of repo.commits)commits.append(button(oid.slice(0,9)+' · '+title+' · '+who+' · '+when,
     ()=>detail({view:'commit',oid},'Archivos del commit '+oid.slice(0,9))));
@@ -79,18 +95,26 @@ export async function show(ctx,folder,refresh=false) {
   }
   const refs=group(ctx.body,'Ramas');
   for(const ref of repo.branches) {
-    if(ref.startsWith('refs/heads/')&&ref.slice(11)!==repo.branch) refs.append(button(ref.slice(11),()=>change('switch','¿Cambiar a '+ref.slice(11),{value:ref.slice(11)})));
+    if(repo.trusted&&ref.startsWith('refs/heads/')&&ref.slice(11)!==repo.branch) refs.append(button(ref.slice(11),()=>change('switch','¿Cambiar a '+ref.slice(11),{value:ref.slice(11)})));
     else refs.append(el('p',ref.replace(/^refs\/(heads|remotes)\//,'')));
   }
-  const newBranch=field(refs,'Nombre de rama');
-  refs.append(button('Crear rama',()=>change('branch','¿Crear la rama '+newBranch.value,{value:newBranch.value})));
-  const stash=group(ctx.body,'Cambios guardados en stash'),message=field(stash,'Descripción');
-  stash.append(button('Guardar cambios en stash',()=>change('stash','¿Guardar los cambios y archivos nuevos en stash',{message:message.value})));
-  for(const [ref,id,title] of repo.stashes)stash.append(button('Aplicar '+ref+' · '+title,()=>change('apply','¿Aplicar '+ref+' conservando el stash',{value:id})));
+  if(repo.trusted){
+    const newBranch=field(refs,'Nombre de rama');
+    refs.append(button('Crear rama',()=>change('branch','¿Crear la rama '+newBranch.value,{value:newBranch.value})));
+  }
+  const stash=group(ctx.body,'Cambios guardados en stash');
+  if(repo.trusted){
+    const message=field(stash,'Descripción');
+    stash.append(button('Guardar cambios en stash',()=>change('stash','¿Guardar los cambios y archivos nuevos en stash',{message:message.value})));
+  }
+  for(const [ref,id,title] of repo.stashes){
+    if(repo.trusted)stash.append(button('Aplicar '+ref+' · '+title,()=>change('apply','¿Aplicar '+ref+' conservando el stash',{value:id})));
+    else stash.append(el('p',ref+' · '+title));
+  }
   const remotes=group(ctx.body,'Remotos configurados');
   for(const remote of repo.remotes) {
     const line=el('div',undefined,'tools-controls');line.append(el('span',remote));
-    for(const [op,label] of [['fetch','Fetch'],['pull','Pull por avance rápido'],['push','Push']])line.append(button(label,()=>change(op,'¿'+label+' con '+remote+(op==='fetch'?'':' para '+repo.branch),{remote})));
+    if(repo.trusted)for(const [op,label] of [['fetch','Fetch'],['pull','Pull por avance rápido'],['push','Push']])line.append(button(label,()=>change(op,'¿'+label+' con '+remote+(op==='fetch'?'':' para '+repo.branch),{remote})));
     remotes.append(line);
   }
   if(!repo.remotes.length)remotes.append(el('p','Este repositorio no tiene remotos configurados.'));

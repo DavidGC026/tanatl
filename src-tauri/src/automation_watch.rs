@@ -268,6 +268,12 @@ mod tests {
                 thread::sleep(Duration::from_millis(50));
             }
             assert_eq!(fs::read(dest.join("uno")).unwrap(), mode.as_bytes());
+            core.call("setToolEnabled", json!(["automation", false]))
+                .unwrap();
+            scheduler.reload(core.clone()).unwrap();
+            assert!(scheduler.0.lock().unwrap().is_none());
+            core.call("setToolEnabled", json!(["automation", true]))
+                .unwrap();
             core.call("automationMode", json!([{"mode":"manual"},id,2]))
                 .unwrap();
             scheduler.reload(core.clone()).unwrap();

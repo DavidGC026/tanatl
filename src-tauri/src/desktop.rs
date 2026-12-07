@@ -8,7 +8,13 @@ use tauri::{Emitter, Manager, State};
 #[derive(Default)]
 pub(crate) struct Requests(Mutex<Vec<Value>>);
 #[tauri::command]
-pub(crate) fn take_file_requests(requests: State<'_, Requests>) -> Vec<Value> {
+pub(crate) fn take_file_requests(
+    window: tauri::WebviewWindow,
+    requests: State<'_, Requests>,
+) -> Vec<Value> {
+    if !crate::windows::is_explorer(window.label()) {
+        return Vec::new();
+    }
     std::mem::take(&mut *requests.0.lock().unwrap())
 }
 fn requests(method: &str, uris: Vec<String>) -> Result<Vec<Value>, String> {

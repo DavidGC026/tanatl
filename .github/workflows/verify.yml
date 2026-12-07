@@ -1,0 +1,81 @@
+name: Verificación
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Núcleo y frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Preparar compilador y bibliotecas
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libglib2.0-dev libsqlite3-dev
+      - run: cargo fmt --manifest-path crates/explorer-core/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path crates/explorer-core/Cargo.toml --all-targets -- -D warnings
+      - run: cargo build --locked --manifest-path crates/explorer-core/Cargo.toml
+      - run: cargo test --locked --manifest-path crates/explorer-core/Cargo.toml
+      - run: npm run check
+
+  desktop:
+    name: Tauri en Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Preparar Rust, GTK y WebKitGTK
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libglib2.0-dev libsqlite3-dev libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+
+  dependencies:
+    name: Avisos de dependencias
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Auditoría de los dos Cargo.lock
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install --locked --version 0.23.0 cargo-audit
+          core=0
+          desktop=0
+          cargo audit --file crates/explorer-core/Cargo.lock || core=$?
+          cargo audit --file src-tauri/Cargo.lock || desktop=$?
+          test "$core" = 0 && test "$desktop" = 0
+      - name: Auditoría de dependencias de desarrollo del frontend
+        if: ${{ !cancelled() }}
+        run: npm audit --audit-level=high

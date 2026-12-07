@@ -895,7 +895,13 @@
     const gitFixture=root+'/repositorio de prueba';
     if((await api.stat(gitFixture+'/.git')).ok===1){
       await nav(gitFixture);await PowerTools.open(gitFixture);clickTool('Panel Git');
-      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Informe inicial'),'git commit history');
+      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Informe inicial'),'git commit history without trust');
+      check('Git shows the local history before approving its work tree',
+        document.querySelector('.file-tools-body')?.textContent.includes('inspección de referencias'));
+      clickTool('Confiar durante esta sesión');
+      await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'git trust consent');
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();
+      await waitFor(()=>[...document.querySelectorAll('.file-tools-body summary')].some(e=>e.textContent.startsWith('Cambios e ignorados')),'git work tree authorized');
       const changes=[...document.querySelectorAll('.file-tools-body details')].find(d=>d.querySelector('summary').textContent.startsWith('Cambios e ignorados'));
       changes.open=true;clickTool('Comparar lado a lado');
       await waitFor(()=>document.querySelector('table.visual-text')?.textContent.includes('Segunda línea'),'git comparison');
@@ -950,8 +956,10 @@
       (await api.stat(autoDest+'/pdf')).ok!==1 && (await api.stat(autoDest+'/documento.pdf')).ok===1);
     clickTool('Mover 1 archivo simulado');
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'organization confirmation');
+    const automationAt=window.performance.now();
     document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await waitFor(async()=>(await api.automationList()).runs.some(r=>r.ruleId===organizationRule.id&&r.state==='completed'),'organization completed');
+    timings.automationMoveMs=Math.round(window.performance.now()-automationAt);
     check('The confirmed rule moves only the simulated file into the new folder',
       (await api.stat(organized)).ok===1 && (await api.stat(autoDest+'/documento.pdf')).ok!==1 &&
       (await api.stat(productDir+'/documento.pdf')).ok===1);
@@ -996,11 +1004,15 @@
     await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Crear o actualizar índice'),'text index controls');
     clickTool('Crear o actualizar índice');
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'index consent');
+    const ftsBuildAt=window.performance.now();
     document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('archivos en el índice'),'text indexed');
+    timings.ftsBuildMs=Math.round(window.performance.now()-ftsBuildAt);
     document.querySelector('.file-tools-body input[type=search]').value='Tanatl';
+    const ftsSearchAt=window.performance.now();
     clickTool('Buscar');
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('informe.odt'),'ODT extracted');
+    timings.ftsSearchMs=Math.round(window.performance.now()-ftsSearchAt);
     check('FTS finds real excerpts extracted from a local OpenDocument file',
       document.querySelector('.file-tools-body .tools-results').textContent.includes('[Tanatl]'));
     clickTool('Eliminar índice');
@@ -1014,8 +1026,10 @@
     document.querySelector('.file-tools-body input[type=number]').value='24';
     clickTool('Crear o actualizar índice');
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'perceptual consent');
+    const imageIndexAt=window.performance.now();
     document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('archivos en el índice'),'image hashes indexed');
+    timings.imageIndexMs=Math.round(window.performance.now()-imageIndexAt);
     clickTool('Buscar similitudes');
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('similitud'),'image pair from hashes');
     clickTool('Comparar lado a lado');
@@ -1054,8 +1068,10 @@
       await pickPowerContext(imageLeft,[imageLeft,imageRight],'Convertir archivos…');
       await waitFor(()=>document.querySelector('.file-tools-fields select'),'conversion settings');
       [...document.querySelectorAll('.file-tools-fields select')][1].value='jpeg';
+      const conversionAt=window.performance.now();
       clickTool('Iniciar conversión');
       await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('imagen origen (2).jpg'),'native conversion output');
+      timings.imageConversionMs=Math.round(window.performance.now()-conversionAt);
       check('Batch conversion keeps both origins and puts numbered outputs next to occupied names',
         (await api.stat(imageLeft)).ok===1&&(await api.stat(imageRight)).ok===1&&
         (await api.stat(productDir+'/imagen origen.jpg')).stats.size===14&&

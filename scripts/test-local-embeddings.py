@@ -32,10 +32,13 @@ class Fixture(BaseHTTPRequestHandler):
         ]})
 
     def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show" and data["model"] in MODELS:
+            self.answer({"details":{"format":"gguf"},"capabilities":["embedding"]})
+            return
         if self.path != "/api/embed":
             self.send_error(404)
             return
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if data["model"] not in MODELS or data["keep_alive"] != 0 or not data["input"]:
             self.send_error(400)
             return

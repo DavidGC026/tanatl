@@ -28,10 +28,18 @@ impl Provider {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|entry| entry["name"] == model && entry["details"]["format"] == "gguf")
+            .find(|entry| entry["name"] == model && local_model(entry))
             .and_then(|entry| entry["digest"].as_str())
             .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or("El modelo GGUF no está instalado en la instancia local de Ollama")?;
+        let metadata = request("show", Some(&json!({"model":model})), cancel)?;
+        if !local_model(&metadata)
+            || !metadata["capabilities"]
+                .as_array()
+                .is_some_and(|capabilities| capabilities.iter().any(|value| value == "embedding"))
+        {
+            return Err("La instancia no acredita un modelo GGUF local de embeddings".into());
+        }
         Ok(Self {
             model: model.into(),
             digest: digest.into(),
@@ -100,22 +108,24 @@ impl Provider {
     }
 }
 
-fn request(endpoint: &str, payload: Option<&Value>, cancel: &AtomicBool) -> Result<Value, String> {
-    request_at("http://127.0.0.1:11434", endpoint, payload, cancel)
+fn local_model(info: &Value) -> bool {
+    info["details"]["format"] == "gguf"
+        && ["remote_host", "remote_model"]
+            .iter()
+            .all(|key| info[*key].is_null() || info[*key].as_str() == Some(""))
 }
 
-fn request_at(
-    base: &str,
-    endpoint: &str,
-    payload: Option<&Value>,
-    cancel: &AtomicBool,
-) -> Result<Value, String> {
+fn request(endpoint: &str, payload: Option<&Value>, cancel: &AtomicBool) -> Result<Value, String> {
     let mut command = Command::new("/usr/bin/curl");
     command.env_clear().args([
         "-q",
         "--silent",
         "--show-error",
         "--fail",
+        "--max-redirs",
+        "0",
+        "--write-out",
+        "\n%{http_code}",
         "--noproxy",
         "*",
         "--proto",
@@ -136,7 +146,7 @@ fn request_at(
     } else {
         Stdio::null()
     };
-    command.arg(format!("{base}/api/{endpoint}"));
+    command.arg(format!("http://127.0.0.1:11434/api/{endpoint}"));
     let output = crate::local_command::run_with_input(
         &mut command,
         Duration::from_secs(65),
@@ -148,7 +158,14 @@ fn request_at(
     if !output.status.success() {
         return Err("Ollama local no respondió o rechazó el modelo. Comprueba la instancia y su modelo instalado".into());
     }
-    serde_json::from_slice(&output.stdout).map_err(|_| "Respuesta de Ollama local inválida".into())
+    response(&output.stdout)
+}
+
+fn response(bytes: &[u8]) -> Result<Value, String> {
+    let body = bytes
+        .strip_suffix(b"\n200")
+        .ok_or("Ollama local devolvió un estado HTTP inesperado")?;
+    serde_json::from_slice(body).map_err(|_| "Respuesta de Ollama local inválida".into())
 }
 
 pub(super) fn encode(vector: &[f32]) -> Vec<u8> {
@@ -167,4 +184,21 @@ pub(super) fn similarity(vector: &[f32], stored: &[u8]) -> Option<f32> {
         .map(|(bytes, value)| f32::from_le_bytes(*bytes) * value)
         .sum::<f32>();
     score.is_finite().then_some(score.clamp(-1., 1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_redirects_and_models_declared_remote() {
+        assert!(response(b"{\"models\":[]}\n302").is_err());
+        assert!(response(b"{\"models\":[]}\n200").is_ok());
+        assert!(local_model(&json!({"details":{"format":"gguf"}})));
+        assert!(!local_model(
+            &json!({"details":{"format":"gguf"},"remote_host":"prueba.invalid"})
+        ));
+        assert!(!local_model(
+            &json!({"details":{"format":"gguf"},"remote_model":"remoto"})
+        ));
+    }
 }

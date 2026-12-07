@@ -1,4 +1,5 @@
 //! Optional Git panel. Reading local references and updating a remote are distinct actions.
+mod trust;
 use crate::{local_command, ExplorerCore};
 use serde_json::{json, Value};
 use std::{
@@ -8,20 +9,47 @@ use std::{
     sync::{atomic::AtomicBool, Mutex},
     time::{Duration, Instant},
 };
+pub(crate) use trust::set as set_trust;
 
 #[derive(Default)]
 pub(crate) struct State {
     cache: Mutex<BTreeMap<PathBuf, (Instant, Value)>>,
     busy: Mutex<BTreeSet<PathBuf>>,
+    grants: Mutex<BTreeMap<PathBuf, trust::Grant>>,
 }
 const LIMIT: usize = 4 << 20;
-fn git(path: &Path, args: &[&str], cancel: &AtomicBool, remote: bool) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("git");
+#[derive(Clone, Copy)]
+enum Invocation {
+    Inspect,
+    Local,
+    Remote,
+}
+fn command(path: &Path, args: &[&str], mode: Invocation) -> Command {
+    let mut cmd = Command::new("/usr/bin/git");
+    for (key, _) in std::env::vars_os() {
+        let key_text = key.to_string_lossy();
+        if key_text.starts_with("GIT_")
+            && !(matches!(mode, Invocation::Remote)
+                && matches!(
+                    key_text.as_ref(),
+                    "GIT_SSH" | "GIT_SSH_COMMAND" | "GIT_SSH_VARIANT" | "GIT_ASKPASS"
+                ))
+        {
+            cmd.env_remove(key);
+        }
+    }
     cmd.current_dir(path)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "https:ssh")
+        .env(
+            "GIT_ALLOW_PROTOCOL",
+            if matches!(mode, Invocation::Remote) {
+                "https:ssh"
+            } else {
+                ""
+            },
+        )
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
             "--no-pager",
@@ -32,8 +60,38 @@ fn git(path: &Path, args: &[&str], cancel: &AtomicBool, remote: bool) -> Result<
             "color.ui=false",
             "-c",
             "diff.ignoreSubmodules=all",
-        ])
-        .args(args);
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "http.followRedirects=false",
+        ]);
+    if matches!(mode, Invocation::Inspect) {
+        cmd.args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.alternateRefsCommand=",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "log.showSignature=false",
+        ]);
+    }
+    cmd.args(args);
+    cmd
+}
+fn git(
+    path: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    mode: Invocation,
+) -> Result<Vec<u8>, String> {
+    let mut cmd = command(path, args, mode);
+    let remote = matches!(mode, Invocation::Remote);
     let r = local_command::run(
         &mut cmd,
         Duration::from_secs(if remote { 300 } else { 30 }),
@@ -52,9 +110,24 @@ fn git(path: &Path, args: &[&str], cancel: &AtomicBool, remote: bool) -> Result<
     Ok(r.stdout)
 }
 fn read(path: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    git(path, args, &AtomicBool::new(false), false)
+    git(path, args, &AtomicBool::new(false), Invocation::Inspect)
 }
-pub(crate) fn short_status(path: &Path) -> Result<Value, String> {
+fn require_enabled(core: &ExplorerCore) -> Result<(), String> {
+    if crate::tool_registry::enabled(core, "git")? {
+        Ok(())
+    } else {
+        Err("Panel Git desactivado".into())
+    }
+}
+pub(crate) fn short_status(core: &ExplorerCore, path: &Path) -> Result<Value, String> {
+    require_enabled(core)?;
+    let dir = root(path)?.ok_or("Carpeta sin repositorio")?;
+    if !trust::granted(core, &dir) {
+        let refs = reference_state(&dir);
+        return Ok(
+            json!({"text":format!("{} · inspección de referencias", refs["branch"].as_str().unwrap_or("Git"))}),
+        );
+    }
     let bytes = read(
         path,
         &[
@@ -91,7 +164,26 @@ fn root(path: &Path) -> Result<Option<PathBuf>, String> {
     if !result.is_absolute() {
         return Err("La raíz de Git no es una ruta absoluta".into());
     }
+    if result.to_str().is_none() {
+        return Err("La raíz de Git contiene un nombre no representable en UTF-8".into());
+    }
     Ok(Some(result))
+}
+fn reference_state(dir: &Path) -> Value {
+    let value = |args: &[&str], fallback: &str| {
+        read(dir, args)
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim_end().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback.into())
+    };
+    let branch = value(
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        "(detached)",
+    );
+    let oid = value(&["rev-parse", "--verify", "HEAD"], "(initial)");
+    json!({"ok":1,"root":dir,"branch":branch,"oid":oid,"summary":format!("{branch} · inspección de referencias"),
+        "rows":[],"count":0,"dirty":null,"staged":false,"conflicts":false})
 }
 fn status(dir: &Path) -> Result<Value, String> {
     let data = read(
@@ -216,15 +308,22 @@ pub fn invalidate(core: &ExplorerCore, folder: &Path) {
         .retain(|r, _| !folder.starts_with(r) && !r.starts_with(folder));
 }
 pub(crate) fn panel(core: &ExplorerCore, path: &Path, refresh: bool) -> Result<Value, String> {
+    require_enabled(core)?;
     let Some(dir) = root(path)? else {
         return Ok(json!({"ok":1,"root":null,"summary":"Carpeta sin repositorio"}));
     };
+    let trusted = trust::granted(core, &dir);
     if let Some((time, data)) = core.git.cache.lock().unwrap().get(&dir) {
-        if !refresh && time.elapsed() < Duration::from_secs(3) {
+        if !refresh && time.elapsed() < Duration::from_secs(3) && data["trusted"] == trusted {
             return Ok(data.clone());
         }
     }
-    let mut v = status(&dir)?;
+    let mut v = if trusted {
+        status(&dir)?
+    } else {
+        reference_state(&dir)
+    };
+    v["trusted"] = json!(trusted);
     v["commits"] = if v["oid"] == "(initial)" {
         json!([])
     } else {
@@ -296,7 +395,8 @@ fn relative(s: &str) -> Result<&str, String> {
 fn oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
-pub(crate) fn detail(_core: &ExplorerCore, path: &Path, opts: &Value) -> Result<Value, String> {
+pub(crate) fn detail(core: &ExplorerCore, path: &Path, opts: &Value) -> Result<Value, String> {
+    require_enabled(core)?;
     let dir = root(path)?.ok_or("Repositorio no disponible")?;
     let content = match text(opts, "view")? {
         "visual" => {
@@ -304,8 +404,15 @@ pub(crate) fn detail(_core: &ExplorerCore, path: &Path, opts: &Value) -> Result<
             let file = relative(text(opts, "file")?)?;
             let blob = format!(":{file}");
             let left = read(&dir, &["cat-file", "blob", &blob])?;
-            let input =
-                crate::analysis::regular_file(&dir.join(file)).map_err(|e| e.to_string())?;
+            let relative = Path::new(file);
+            let parent = crate::transfers::journal::folder(
+                &dir.join(relative.parent().unwrap_or(Path::new(""))),
+            )
+            .map_err(|e| e.to_string())?;
+            use std::os::fd::AsRawFd;
+            let anchored = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()))
+                .join(relative.file_name().ok_or("Ruta de trabajo inválida")?);
+            let input = crate::analysis::regular_file(&anchored).map_err(|e| e.to_string())?;
             let mut right = Vec::new();
             input
                 .take((256 << 10) + 1)
@@ -326,6 +433,8 @@ pub(crate) fn detail(_core: &ExplorerCore, path: &Path, opts: &Value) -> Result<
                     "--root",
                     "-m",
                     "--no-commit-id",
+                    "--no-ext-diff",
+                    "--no-textconv",
                     "--name-only",
                     "-z",
                     id,
@@ -337,6 +446,9 @@ pub(crate) fn detail(_core: &ExplorerCore, path: &Path, opts: &Value) -> Result<
             );
         }
         "diff" | "staged" => {
+            if opts["view"] == "diff" {
+                trust::require(core, &dir)?;
+            }
             let file = relative(text(opts, "file")?)?;
             let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
             if opts["view"] == "staged" {
@@ -395,6 +507,7 @@ pub fn operate(
     opts: &Value,
     cancel: &AtomicBool,
 ) -> Result<Value, String> {
+    require_enabled(core)?;
     if opts["confirmed"] != true {
         return Err("Confirma la operación Git".into());
     }
@@ -417,7 +530,12 @@ pub fn operate(
                 return Err("Elige una carpeta situada fuera de un repositorio".into());
             }
             if op == "init" {
-                git(&dir, &["init", "--", "."], cancel, false)?;
+                git(
+                    &dir,
+                    &["init", "--template=", "--", "."],
+                    cancel,
+                    Invocation::Local,
+                )?;
             } else {
                 let url = text(opts, "url")?;
                 let leaf = name(text(opts, "folder")?)?;
@@ -432,9 +550,18 @@ pub fn operate(
                 }
                 git(
                     &dir,
-                    &["clone", "--no-recurse-submodules", "--", url, leaf],
+                    &[
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                        "clone",
+                        "--template=",
+                        "--no-recurse-submodules",
+                        "--",
+                        url,
+                        leaf,
+                    ],
                     cancel,
-                    true,
+                    Invocation::Remote,
                 )?;
             }
             return Ok(json!({"ok":1}));
@@ -442,6 +569,7 @@ pub fn operate(
         if existing.is_none() || Some(dir.as_path()) != opts["root"].as_str().map(Path::new) {
             return Err("Cambió la raíz del repositorio".into());
         }
+        trust::require(core, &dir)?;
         let state = status(&dir)?;
         if state["oid"] != opts["oid"]
             || state["branch"] != opts["branch"]
@@ -530,6 +658,17 @@ pub fn operate(
                 if !lines(&dir, &["remote"])?.iter().any(|r| r == selected) {
                     return Err("Remoto desconocido".into());
                 }
+                let mut check = vec!["remote", "get-url", "--all"];
+                if op == "push" {
+                    check.push("--push");
+                }
+                check.extend(["--", selected]);
+                let urls = lines(&dir, &check)
+                    .map_err(|_| "No se pudo comprobar el destino del remoto")?;
+                if urls.len() != 1 || !remote_url(&urls[0]) {
+                    return Err("Autoriza un remoto con una sola URL HTTPS o SSH sin credenciales integradas".into());
+                }
+                trust::require(core, &dir)?;
                 if op == "fetch" {
                     vec![
                         "fetch",
@@ -561,13 +700,14 @@ pub fn operate(
                                 branch,
                             ],
                             cancel,
-                            true,
+                            Invocation::Remote,
                         )?;
                         let fetched =
                             read(&dir, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
                         let fetched = std::str::from_utf8(&fetched)
                             .map_err(|e| e.to_string())?
                             .trim_end();
+                        trust::require(core, &dir)?;
                         if !oid(fetched) || status(&dir)?["review"] != state["review"] {
                             return Err(
                                 "Cambió el repositorio durante fetch. Actualiza el panel".into()
@@ -583,7 +723,7 @@ pub fn operate(
                                 fetched,
                             ],
                             cancel,
-                            false,
+                            Invocation::Local,
                         )?;
                         return Ok(json!({"ok":1}));
                     } else {
@@ -593,6 +733,7 @@ pub fn operate(
                             &[
                                 "push",
                                 "--no-force",
+                                "--no-mirror",
                                 "--no-follow-tags",
                                 "--recurse-submodules=no",
                                 "--",
@@ -600,7 +741,7 @@ pub fn operate(
                                 &refspec,
                             ],
                             cancel,
-                            true,
+                            Invocation::Remote,
                         )?;
                         return Ok(json!({"ok":1}));
                     }
@@ -608,7 +749,17 @@ pub fn operate(
             }
             _ => return Err("Operación Git no disponible".into()),
         };
-        git(&dir, &args, cancel, remote)?;
+        trust::require(core, &dir)?;
+        git(
+            &dir,
+            &args,
+            cancel,
+            if remote {
+                Invocation::Remote
+            } else {
+                Invocation::Local
+            },
+        )?;
         Ok(json!({"ok":1}))
     })();
     invalidate(core, &dir);
@@ -655,6 +806,14 @@ mod tests {
         }
         (tmp, core, dir)
     }
+    fn grant(core: &ExplorerCore, dir: &Path) {
+        set_trust(
+            core,
+            dir,
+            &json!({"root":dir,"enabled":true,"confirmed":true}),
+        )
+        .unwrap();
+    }
     fn op(core: &ExplorerCore, dir: &Path, action: &str, extras: Value) -> Result<Value, String> {
         let state = panel(core, dir, true)?;
         let mut args = json!({"action":action,"confirmed":true,"root":dir,"oid":state["oid"],"branch":state["branch"],"review":state["review"]});
@@ -664,8 +823,61 @@ mod tests {
         operate(core, dir, &args, &AtomicBool::new(false))
     }
     #[test]
+    fn trust_is_explicit_session_bound_and_sensitive_to_configuration_changes() {
+        let (temp, core, dir) = setup();
+        fs::write(dir.join("sample.txt"), "fixture").unwrap();
+        assert!(!panel(&core, &dir, true).unwrap()["trusted"]
+            .as_bool()
+            .unwrap());
+        assert!(op(
+            &core,
+            &dir,
+            "stage",
+            json!({"file":"sample.txt","kind":"new","xy":""})
+        )
+        .is_err());
+        assert!(set_trust(&core, &dir, &json!({"root":dir,"enabled":true})).is_err());
+        grant(&core, &dir);
+        assert!(panel(&core, &dir, false).unwrap()["trusted"]
+            .as_bool()
+            .unwrap());
+        assert!(command(
+            &dir,
+            &["config", "--local", "core.hooksPath", "hooks-revisados"]
+        )
+        .status
+        .success());
+        assert_eq!(panel(&core, &dir, false).unwrap()["trusted"], false);
+        grant(&core, &dir);
+        let second = ExplorerCore::with_dirs(
+            temp.path().join("home"),
+            temp.path().join("cfg-b"),
+            temp.path().join("cache-b"),
+        )
+        .unwrap();
+        assert_eq!(panel(&second, &dir, true).unwrap()["trusted"], false);
+        set_trust(&core, &dir, &json!({"root":dir,"enabled":false})).unwrap();
+        assert_eq!(panel(&core, &dir, true).unwrap()["trusted"], false);
+    }
+
+    #[test]
+    fn inspection_disables_configured_programs_and_rejects_unrepresentable_roots() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let (temp, core, dir) = setup();
+        for key in ["core.fsmonitor", "log.showSignature"] {
+            assert_eq!(read(&dir, &["config", "--get", key]).unwrap(), b"false\n");
+        }
+
+        let moved = temp.path().join(std::ffi::OsStr::from_bytes(b"repo-\xff"));
+        fs::rename(&dir, &moved).unwrap();
+        assert!(panel(&core, &moved, true).unwrap_err().contains("UTF-8"));
+    }
+
+    #[test]
     fn staged_index_working_tree_commits_stash_and_offline_remote() {
         let (_tmp, core, dir) = setup();
+        grant(&core, &dir);
         let file = "informe [1].txt";
         fs::write(dir.join(file), "uno\n").unwrap();
         op(
@@ -727,12 +939,15 @@ mod tests {
         )
         .status
         .success());
+        assert!(!trust::granted(&core, &dir));
+        grant(&core, &dir);
         assert!(op(&core, &dir, "fetch", json!({"remote":"offline"})).is_err());
         assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), "dos\n");
     }
     #[test]
     fn merge_conflict_and_old_index_are_detected_before_writes() {
         let (_tmp, core, dir) = setup();
+        grant(&core, &dir);
         fs::write(dir.join("x"), "base").unwrap();
         assert!(command(&dir, &["add", "x"]).status.success());
         assert!(command(&dir, &["commit", "-m", "base"]).status.success());

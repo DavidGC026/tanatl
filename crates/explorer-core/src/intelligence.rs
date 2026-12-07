@@ -1,4 +1,6 @@
 //! Explicit, local indexes. Each tool has its own consent and cache.
+#[cfg(test)]
+mod benchmark;
 mod documents;
 mod perceptual;
 mod semantic;

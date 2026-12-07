@@ -115,8 +115,25 @@ fn open_devices(app: &tauri::AppHandle, uris: Vec<String>) {
 }
 
 #[tauri::command]
-fn take_open_requests(requests: State<'_, OpenRequests>) -> Vec<String> {
+fn take_open_requests(window: WebviewWindow, requests: State<'_, OpenRequests>) -> Vec<String> {
+    if !windows::is_explorer(window.label()) {
+        return Vec::new();
+    }
     std::mem::take(&mut *requests.0.lock().unwrap())
+}
+
+fn calls_allowed(label: &str, method: &str, args: &Value) -> bool {
+    if windows::is_explorer(label) {
+        return true;
+    }
+    label.starts_with("photos-")
+        && match method {
+            "loadCfg" | "saveCfg" => args[0] == "settings",
+            "stat" | "scanImages" | "listImages" | "getSortedList" | "displayImage"
+            | "getThumb" | "imageAnimation" | "imageBytes" | "trash" | "permanentDelete"
+            | "copyFile" | "logClient" | "reportViewer" => true,
+            _ => false,
+        }
 }
 
 #[tauri::command]
@@ -126,6 +143,9 @@ async fn backend_call(
     method: String,
     args: Value,
 ) -> Result<Value, String> {
+    if !args.is_array() || !calls_allowed(window.label(), &method, &args) {
+        return Err("Comando no permitido en esta ventana o argumentos inválidos".into());
+    }
     if method == "resourcePolicy" {
         let core = runtime.core.clone();
         let windows = window
@@ -431,7 +451,7 @@ async fn backend_call(
     let refresh_rules = matches!(
         method.as_str(),
         "automationMode" | "automationSave" | "automationRemove"
-    );
+    ) || (method == "setToolEnabled" && args[0] == "automation");
     let precache = matches!(method.as_str(), "memoryCacheFolder" | "memorySyncFolder");
     let guard = if precache {
         // Background pre-caching releases the core decoder between images.
@@ -472,8 +492,8 @@ fn search_start(
     query: String,
     opts: Option<Value>,
 ) -> Result<(), String> {
-    if !PathBuf::from(&root).is_absolute() {
-        return Err("La búsqueda necesita una ruta de carpeta absoluta".into());
+    if !windows::is_explorer(window.label()) || !PathBuf::from(&root).is_absolute() {
+        return Err("La búsqueda necesita una ventana de exploración y una ruta absoluta".into());
     }
     let runtime = runtime.inner().clone();
     let opts = opts.unwrap_or(Value::Null);
@@ -543,12 +563,16 @@ fn search_start(
 
 #[tauri::command]
 async fn open_photos(
+    owner: WebviewWindow,
     app: tauri::AppHandle,
     runtime: State<'_, Arc<Runtime>>,
     folder: String,
     image: String,
     sorted: Vec<String>,
 ) -> Result<Value, String> {
+    if !windows::is_explorer(owner.label()) {
+        return Err("Abre el visor desde una ventana del explorador".into());
+    }
     let label = format!(
         "photos-{}",
         runtime.next_photo.fetch_add(1, Ordering::Relaxed)
@@ -588,10 +612,14 @@ async fn open_photos(
 
 #[tauri::command]
 fn open_window(
+    owner: WebviewWindow,
     app: tauri::AppHandle,
     runtime: State<'_, Arc<Runtime>>,
     folder: String,
 ) -> Result<String, String> {
+    if !windows::is_explorer(owner.label()) {
+        return Err("Abre una ventana desde el explorador".into());
+    }
     runtime.open_window(&app, &folder)
 }
 
@@ -610,6 +638,16 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+fn local_navigation(url: &url::Url) -> bool {
+    let host = url.host_str();
+    let scheme = url.scheme();
+    (scheme == "tauri" && host == Some("localhost"))
+        || (scheme == "http" && host == Some("tauri.localhost") && url.port().is_none())
+        || (cfg!(debug_assertions)
+            && scheme == "http"
+            && matches!(host, Some("localhost" | "127.0.0.1")))
 }
 
 fn main() {
@@ -715,10 +753,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
-                .on_navigation(|_, url| {
-                    url.scheme() == "tauri"
-                        || matches!(url.host_str(), Some("tauri.localhost" | "localhost"))
-                })
+                .on_navigation(|_, url| local_navigation(url))
                 .build(),
         )
         .on_window_event(|window, event| {
@@ -757,7 +792,9 @@ fn main() {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && std::env::var_os("FLUENT_SMOKE_REPORT").is_some()
             {
-                let script = if std::env::var_os("FLUENT_DRAG_QA").is_some() {
+                let script = if std::env::var_os("TANATL_WINDOW_CYCLES_QA").is_some() {
+                    include_str!("../../tests/window-cycles.js")
+                } else if std::env::var_os("FLUENT_DRAG_QA").is_some() {
                     include_str!("../../tests/drag.js")
                 } else if std::env::var_os("FLUENT_PREVIEW").is_some() {
                     include_str!("../../tests/preview.js")
@@ -783,4 +820,42 @@ fn main() {
     builder
         .run(tauri::generate_context!())
         .expect("No se pudo iniciar Tanatl");
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn viewer_cannot_use_explorer_process_launch_or_credentials() {
+        assert!(calls_allowed("photos-1", "getThumb", &json!([])));
+        assert!(calls_allowed(
+            "photos-1",
+            "saveCfg",
+            &json!(["settings", {}])
+        ));
+        for method in [
+            "desktopTool",
+            "openTerminal",
+            "analyzeFiles",
+            "netServers",
+            "automationRun",
+        ] {
+            assert!(!calls_allowed("photos-1", method, &json!([])));
+            assert!(calls_allowed("explorer-1", method, &json!([])));
+        }
+        assert!(!calls_allowed(
+            "photos-1",
+            "loadCfg",
+            &json!(["connections"])
+        ));
+        assert!(local_navigation(
+            &url::Url::parse("tauri://localhost/explorer.html").unwrap()
+        ));
+        assert!(!local_navigation(
+            &url::Url::parse("https://tauri.localhost/explorer.html").unwrap()
+        ));
+        assert!(!local_navigation(
+            &url::Url::parse("tauri://externo.invalid/explorer.html").unwrap()
+        ));
+    }
 }
