@@ -295,3 +295,9 @@ Pasaron 213 pruebas del núcleo, 8 de escritorio, las comprobaciones del fronten
 El smoke de Wayland pasó 207 comprobaciones con afinidad de dos CPU, incluidas las tres acciones locales, la paleta, FTS5 con un ODT y el comparador de una coincidencia perceptual. La carpeta de 100 000 entradas estaba en tmpfs. La primera página tardó 94 ms y el listado completo 2 739 ms en esa ejecución.
 
 La verificación semántica comprobó el protocolo, el cambio de modelo y dimensión, la consulta y la eliminación con un servidor de loopback que devuelve vectores sintéticos. Quedan pendientes la precisión de un modelo instalado, los ensayos sostenidos en equipos antiguos, la búsqueda multimodal y los benchmarks comparativos.
+
+## Bloque D · consolidación de 0.11.0
+
+Se corrigieron la retención de ventanas de WebKitGTK, los permisos IPC del visor, el ciclo de los disparadores y la confianza de Git por repositorio y sesión. Los índices inteligentes siguen siendo opcionales. La verificación real con EmbeddingGemma en un espacio de red sin salida completó los ensayos semánticos, incrementales y de eliminación con un corpus en español.
+
+El [informe de consolidación](informe-consolidacion-0.11.0.md) recoge los hallazgos, los resultados comparativos y las plataformas pendientes. El [procedimiento de pruebas](../TESTING.md#consolidación-de-0110) permite repetir las mediciones. La siguiente etapa de validación consiste en ampliar los ensayos de recuperación física, almacenamiento remoto y hardware independiente y revisar los resultados del workflow de GitHub.
