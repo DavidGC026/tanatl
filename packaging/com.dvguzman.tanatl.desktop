@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tanatl
+GenericName=Explorador de archivos
+Comment=Pestañas, dos paneles, vista previa y carpetas de red
+Exec=tanatl %U
+Icon=com.dvguzman.tanatl
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=archivos;carpetas;explorador;files;folders;
+StartupNotify=true
+StartupWMClass=com.dvguzman.tanatl
