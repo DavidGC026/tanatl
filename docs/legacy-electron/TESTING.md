@@ -163,7 +163,7 @@ drag code paths only execute on Linux. Run through this on your home PC after
 
 ## 2. SMB / network shares
 - [ ] Add a share (sidebar Network → +). Browsing a folder with many files should feel much faster
-      (parallel stat + 64-thread pool). 
+      (parallel stat + 64-thread pool).
 - [ ] A folder containing one unreachable/locked file should still list (file shows with no size/date
       instead of freezing or vanishing).
 - [ ] If you have `cifs-utils` installed and click connect, you may get a **pkexec password prompt**
@@ -217,4 +217,3 @@ drag code paths only execute on Linux. Run through this on your home PC after
 The changes are grouped by area (history, SMB, clipboard, drag, render). The drag rework in
 `explorer.html` is the riskiest piece and is self-contained in the "INTERNAL DRAG" section — if it
 misbehaves it can be reverted on its own. Nothing here is committed yet; commit when you're happy.
-
