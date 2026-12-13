@@ -409,9 +409,14 @@
     const demoVideo=ct().entries.find(entry=>entry.name==='video.mp4');
     if(demoVideo){
       await QuickPreview.openLarge(demoVideo);
-      await waitFor(()=>document.querySelector('#quick-preview-large video')?.readyState>=1,'video metadata');
+      // WebKitGTK can report HAVE_ENOUGH_DATA before it publishes the frame size.
+      await waitFor(()=>{
+        const v=document.querySelector('#quick-preview-large video');
+        return v?.readyState>=1 && v.videoWidth>0 && v.videoHeight>0 &&
+          Number.isFinite(v.duration) && v.duration>0;
+      },'video metadata and frame dimensions');
       const video=document.querySelector('#quick-preview-large video');
-      check('The Tanatl viewer decodes real video',video.videoWidth===96&&video.duration>=2.9);
+      check('The Tanatl viewer decodes real video',video.videoWidth===96&&video.videoHeight===64&&video.duration>=2.9);
       video.muted=true;
       video.currentTime=1.5;
       await waitFor(()=>!video.seeking&&video.currentTime>=1.4,'video seek completion');
