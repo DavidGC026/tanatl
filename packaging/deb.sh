@@ -13,7 +13,7 @@ trap 'rm -rf -- "$stage"' EXIT
 chmod 755 "$stage"
 bash packaging/stage.sh "$stage"
 install -Dm644 LICENSE "$stage/usr/share/doc/tanatl/copyright"
-mkdir "$stage/DEBIAN"
+mkdir -m755 "$stage/DEBIAN"
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: tanatl
 Version: $version
@@ -27,4 +27,5 @@ Suggests: gvfs-backends, gvfs-fuse, smbclient, sshfs, openssh-client, fuse3, lib
 Description: Explorador de archivos de DVG OS (validación local)
  Gestor de archivos para Linux con pestañas, dos paneles y conexiones de red.
 CONTROL
+chmod 644 "$stage/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$stage" "$output/tanatl_${version}_${arch}.deb"
