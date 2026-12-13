@@ -1518,8 +1518,15 @@
       if(good.ok!==1)throw Error(good.error);
       check('Native extraction publishes under a new name on conflict',
         good.paths?.length===1&&good.paths[0]!==extraction+'/personal.txt');
-      const bad=await extract(extraction+'/invalid.zip');
-      check('Native extraction refuses an unsafe second member',bad.ok===0&&bad.error.includes('Ruta no válida'));
+      let refused=false;
+      try{
+        const bad=await extract(extraction+'/invalid.zip');
+        refused=bad.ok===0&&bad.error.includes('invalid.zip: Ruta no válida');
+      }catch(error){
+        if(!String(error).includes('invalid.zip: Ruta no válida'))throw error;
+        refused=true;
+      }
+      check('Native extraction refuses an unsafe second member',refused);
     }
     await checkPhotos(root,check);
     clearTimeout(_sessTmr);await queueSessionSave(sessionData());
