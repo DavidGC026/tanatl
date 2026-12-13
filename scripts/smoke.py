@@ -64,21 +64,29 @@ def pdf():
     content.extend(f'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode())
     return content
 
-def run_window_samples(binary, env, log, config, memory):
-    """Collect rollups only when an opted-in test window signals it is ready."""
-    import psutil
-    from process_memory import sample_tree, mib
-    (config / 'measure-windows.json').write_text('true')
+def run_monitored(binary, env, log, config, memory=None):
+    """Allow 90 seconds without a completed milestone, including on a slow VM."""
+    if memory is not None:
+        import psutil
+        from process_memory import sample_tree, mib
+        (config / 'measure-windows.json').write_text('true')
+    progress = config / 'smoke-progress.json'
+    completed = 0
     request = config / 'window-sample.json'
     acknowledgment = config / 'window-sampled.json'
     with subprocess.Popen([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT) as proc:
         try:
-            app = psutil.Process(proc.pid)
+            app = psutil.Process(proc.pid) if memory is not None else None
             deadline = time.monotonic() + 90
             while proc.poll() is None:
+                if progress.exists():
+                    count = json.loads(progress.read_text())
+                    if count > completed:
+                        completed = count
+                        deadline = time.monotonic() + 90
                 if time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(str(binary), 90)
-                if request.exists():
+                    raise subprocess.TimeoutExpired(str(binary), 90, output=str(completed))
+                if memory is not None and request.exists():
                     phase = json.loads(request.read_text())
                     if phase in ('before', 'open', 'closed', 'closed5s') and phase not in memory:
                         totals, _, _ = sample_tree(app)
@@ -265,13 +273,10 @@ def main():
         with (artifacts / 'smoke-runtime.log').open('w') as log:
             writer.start()
             try:
-                if os.environ.get('TANATL_SMOKE_MEMORY') == '1':
-                    (root / 'config').mkdir(exist_ok=True)
-                    process = run_window_samples(binary, env, log, root / 'config', window_memory)
-                else:
-                    process = subprocess.run([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=90)
-            except subprocess.TimeoutExpired:
-                raise SystemExit('Native smoke test timed out; see .artifacts/smoke-runtime.log')
+                process = run_monitored(binary, env, log, root / 'config',
+                                        window_memory if os.environ.get('TANATL_SMOKE_MEMORY') == '1' else None)
+            except subprocess.TimeoutExpired as e:
+                raise SystemExit(f'No progress for 90s after milestone {e.output}. See .artifacts/smoke-runtime.log')
             finally:
                 stopped.set()
                 writer.join()

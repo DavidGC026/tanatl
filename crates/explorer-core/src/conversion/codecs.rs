@@ -540,7 +540,7 @@ pub(super) fn run(
             for (resource, value) in [
                 (Resource::As, limits.memory_mib as u64 * MIB),
                 (Resource::Fsize, max_file),
-                (Resource::Cpu, timeout.as_secs()),
+                (Resource::Cpu, timeout.as_secs().max(1)),
                 (Resource::Core, 0),
             ] {
                 setrlimit(

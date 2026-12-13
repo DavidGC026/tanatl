@@ -147,7 +147,11 @@
     timings.firstObservedListingMs=Math.round(window.performance.now());
     await explorerReady;
     const root = await api.homedir();
-    function check(name, ok) { if (!ok) throw Error(name); results.push(name); }
+    function check(name, ok) {
+      if (!ok) throw Error(name);
+      results.push(name);
+      if (results.length % 10 === 0) void api.saveCfg('smoke-progress',results.length);
+    }
     check('Explorer initialization finishes with the effective native profile',
       ['light','balanced','power','custom'].includes(resourceInfo?.effective));
     const removal=await api.loadCfg('smoke-network-removal',false);
@@ -1241,7 +1245,20 @@
       const path=root+'/video.mp4';
       await pickPowerContext(path,[path],'Convertir archivos…');
       const control=label=>[...document.querySelectorAll('.file-tools-fields label')].find(n=>n.firstChild.textContent===label)?.querySelector('select,input');
-      await waitFor(()=>control('Aceleración') && document.querySelector('.file-tools-body').textContent.includes('Motor previsto'),'video encoder probe');
+      const probeStart=performance.now();
+      await waitFor(()=>control('Aceleración') && document.querySelector('[data-encoder-state]'),'video controls');
+      const status=document.querySelector('[data-encoder-state]');
+      // Wait for the native probe, including the optional one-frame hardware verification.
+      // The external watchdog still detects a probe which never completes.
+      if(status.dataset.encoderState==='pending')await new Promise(resolve=>{
+        const observer=new MutationObserver(()=>{
+          if(status.dataset.encoderState!=='pending'){observer.disconnect();resolve();}
+        });
+        observer.observe(status,{attributes:true,attributeFilter:['data-encoder-state']});
+      });
+      timings.encoderProbeMs=Math.round(performance.now()-probeStart);
+      if(status.dataset.encoderState!=='ready'||!status.textContent.includes('Motor previsto'))
+        throw Error('video encoder probe · '+status.textContent);
       const pick=(name,value)=>{const input=control(name);input.value=value;input.dispatchEvent(new Event('change'));};
       pick('Perfil multimedia','Video 720p');pick('Aceleración','cpu');
       check('Video preset previews the real CPU encoder and resolution',

@@ -9,7 +9,7 @@ use std::{
     fs,
     path::Path,
     process::{Command, Stdio},
-    sync::{atomic::AtomicBool, Mutex},
+    sync::{atomic::AtomicBool, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -110,31 +110,84 @@ struct Cached {
     hardware: bool,
     result: Capabilities,
 }
-static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+const DEADLINE: Duration = Duration::from_secs(12);
+struct State {
+    finished: Option<Cached>,
+    running: Option<(usize, bool)>,
+    cpu: Vec<String>,
+}
+static PROBE: Mutex<State> = Mutex::new(State {
+    finished: None,
+    running: None,
+    cpu: Vec::new(),
+});
+static READY: Condvar = Condvar::new();
 
 pub(super) fn capabilities(budget: crate::performance::Budget) -> Capabilities {
     let memory = budget.conversion_memory_mib.min(1536);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = &*cache {
-        if entry.when.elapsed() < TTL
-            && entry.memory == memory
-            && entry.hardware == budget.hardware_encoding
-        {
-            return entry.result.clone();
+    let hardware = budget.hardware_encoding;
+    let start = Instant::now();
+    let mut state = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(entry) = &state.finished {
+            // A transient CPU probe failure must not disable conversion for five minutes.
+            let ttl = if entry.result.cpu.len() < 2 {
+                Duration::from_secs(2)
+            } else {
+                TTL
+            };
+            if entry.when.elapsed() < ttl && entry.memory == memory && entry.hardware == hardware {
+                return entry.result.clone();
+            }
         }
+        let remaining = DEADLINE.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            let cpu = if state.running == Some((memory, hardware)) {
+                state.cpu.clone()
+            } else {
+                vec![]
+            };
+            return Capabilities {
+                cpu,
+                engines: vec![],
+            };
+        }
+        // Coalesce concurrent windows. Even if a driver sleeps in the kernel,
+        // at most one probe remains and callers can use already verified CPU codecs.
+        if state.running.is_none() {
+            state.running = Some((memory, hardware));
+            state.cpu.clear();
+            let started = std::thread::Builder::new()
+                .name("video-probe".into())
+                .spawn(move || {
+                    let limits = Limits {
+                        memory_mib: memory,
+                        ..Limits::PROBE
+                    };
+                    let result = std::panic::catch_unwind(|| probe(limits, hardware, start))
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let mut state = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+                    state.finished = Some(Cached {
+                        when: Instant::now(),
+                        memory,
+                        hardware,
+                        result,
+                    });
+                    state.running = None;
+                    READY.notify_all();
+                });
+            if started.is_err() {
+                state.running = None;
+                return Capabilities::default();
+            }
+        }
+        state = READY
+            .wait_timeout(state, remaining)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
-    let limits = Limits {
-        memory_mib: memory,
-        ..Limits::PROBE
-    };
-    let result = probe(limits, budget.hardware_encoding).unwrap_or_default();
-    *cache = Some(Cached {
-        when: Instant::now(),
-        memory,
-        hardware: budget.hardware_encoding,
-        result: result.clone(),
-    });
-    result
 }
 
 pub(super) fn resolve(
@@ -147,7 +200,7 @@ pub(super) fn resolve(
 }
 
 fn check(cmd: &mut Command, limits: Limits, start: Instant) -> bool {
-    let time = Duration::from_secs(12)
+    let time = DEADLINE
         .saturating_sub(start.elapsed())
         .min(Duration::from_secs(3));
     if time.is_zero() {
@@ -173,28 +226,43 @@ fn ffmpeg(path: &Path) -> Command {
     cmd
 }
 
-fn probe(limits: Limits, hardware: bool) -> Option<Capabilities> {
-    let start = Instant::now();
+fn probe(limits: Limits, hardware: bool, start: Instant) -> Option<Capabilities> {
     let exe = program("ffmpeg")?;
     let dir = tempfile::tempdir().ok()?;
     let mut caps = Capabilities::default();
     for (codec, encoder) in [("h264", "libx264"), ("vp9", "libvpx-vp9")] {
-        let mut cmd = ffmpeg(&exe);
-        cmd.args([
-            "-f",
-            "lavfi",
-            "-i",
-            "color=s=128x128:r=1",
-            "-frames:v",
-            "2",
-            "-c:v",
-            encoder,
-            "-threads",
-            "1",
-        ])
-        .arg(dir.path().join(format!("{codec}.mkv")));
-        if check(&mut cmd, limits, start) {
-            caps.cpu.push(codec.into());
+        // Retry only a timeout, once, within the original overall budget.
+        // Never trust an output left by a killed encoder.
+        for attempt in 0..2 {
+            let mut cmd = ffmpeg(&exe);
+            cmd.args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=128x128:r=1",
+                "-frames:v",
+                "2",
+                "-c:v",
+                encoder,
+                "-threads",
+                "1",
+            ])
+            .arg(dir.path().join(format!("{codec}.mkv")));
+            let at = Instant::now();
+            if check(&mut cmd, limits, start) {
+                caps.cpu.push(codec.into());
+                PROBE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cpu
+                    .clone_from(&caps.cpu);
+                break;
+            }
+            if attempt != 0 || at.elapsed() < Duration::from_secs(3) || start.elapsed() >= DEADLINE
+            {
+                break;
+            }
+            let _ = fs::remove_file(dir.path().join(format!("{codec}.mkv")));
         }
     }
     if !hardware {
@@ -203,11 +271,12 @@ fn probe(limits: Limits, hardware: bool) -> Option<Capabilities> {
     let mut devices = Vec::new();
     for node in 128..136 {
         let device = format!("/dev/dri/renderD{node}");
-        if fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&device)
-            .is_err()
+        // Opening the device belongs to the time-limited FFmpeg process.
+        if rustix::fs::access(
+            &device,
+            rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK,
+        )
+        .is_err()
         {
             continue;
         }
@@ -287,6 +356,29 @@ mod tests {
     use super::*;
     use crate::conversion::{convert_one, Request};
     use serde_json::json;
+
+    #[test]
+    fn stalled_probe_is_killed_and_expired_budget_never_spawns() {
+        let start = Instant::now();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        assert!(!check(
+            &mut cmd,
+            Limits::PROBE,
+            start - (DEADLINE - Duration::from_millis(300))
+        ));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(!check(
+            &mut Command::new("true"),
+            Limits::PROBE,
+            start - DEADLINE
+        ));
+        assert!(check(
+            &mut Command::new("true"),
+            Limits::PROBE,
+            Instant::now()
+        ));
+    }
 
     #[test]
     fn failed_device_leaves_destination_empty_until_cpu_is_requested() {

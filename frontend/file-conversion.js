@@ -146,6 +146,7 @@ export async function show(ctx, initial, folder, retry) {
     const missing = video && !selectedEngine && (mode.value === 'manual' || !cpuAvailable);
     const name = video ? (selectedEngine ? selectedEngine.encoder+' · '+selectedEngine.device : 'CPU · '+(codec.value==='vp9'?'libvpx-vp9':'libx264'))
       : ({images:'ImageMagick',audio:'FFmpeg · CPU',documents:'LibreOffice aislado'})[type.value];
+    engineStatus.dataset.encoderState = waiting ? 'pending' : missing ? 'unavailable' : 'ready';
     engineStatus.textContent = waiting ? 'Comprobando codificadores del equipo…' : name ? 'Motor previsto · '+name : '';
     if(checking) engineStatus.textContent='Verificando un fotograma de cada origen con el motor seleccionado…';
     if(missing) engineStatus.textContent='El motor seleccionado no está disponible para este códec.';
