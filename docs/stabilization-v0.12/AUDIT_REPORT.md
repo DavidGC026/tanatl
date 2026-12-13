@@ -18,3 +18,18 @@ Se revisaron captura y verificación de origen y destino, publicación y retiro 
 Las pruebas del núcleo cubren cambio del origen, temporal alterado, cancelación previa a publicación, enlaces simbólicos, enlaces duros seleccionados, conflicto modificado, recuperación tras salida del proceso y movimiento entre volúmenes. En otro espacio de montajes se confirmó el rechazo tras sustituir el montaje con bind. La papelera rechaza una selección que ya no coincide y conserva entradas inaccesibles con aviso. La identidad de la ficha incluye ruta, dispositivo, inodo, ctime y longitud de ficha y objeto. No equivale a una huella del árbol completo.
 
 Quedan límites entre comprobación y operación final de las API de papelera y ante cortes físicos durante sincronización. No se verificaron pérdida real de red en un NAS, volúmenes desconectados físicamente, conservación de ACL entre sistemas heterogéneos ni recuperación tras corte de energía. La suite verde de operaciones locales no demuestra esos escenarios.
+
+## Revisión independiente de los 18 cambios hasta e713ce1
+
+Se revisó el intervalo `269df56..e713ce1` antes de intervenir en la rama local. Los resultados de aquella fase son referencia histórica. La [validación actual](RC1_VALIDATION.md) distingue comprobaciones completas de escenarios que todavía requieren equipo físico.
+
+| Cambios revisados | Hallazgo y decisión |
+| --- | --- |
+| 77623f3, be18c33, e713ce1 | Mantener la medición original. Separar pruebas con transporte simulado y de escritorio. Corregir las conclusiones pendientes de red y vídeo. |
+| 1cf10be, 1a23cd1, 3221b52 | La separación de perfiles y montajes es correcta. Una compensación de dos escrituras no resiste la muerte del proceso. Conservar la separación e incorporar intención y generación. |
+| bccc177, d9b8aab, 558d281 | Las pruebas de fallo previo y segunda ventana no alcanzaban una cuenta SSHFS realmente eliminada. Se amplió la prueba y se añadieron procesos interrumpidos, dos cuentas y archivos abiertos. |
+| ea81274, 36eb064, 17e6593 | Conservar las comprobaciones de identidad y marcas de tiempo. Se volvieron a probar la papelera, la recuperación, los índices y la sustitución de montajes. No se aceleró la copia omitiendo verificaciones. |
+| 791a1b9 | El ensayo con una muestra fija aislaba notify. No demostraba recuperación en producción y cada nuevo evento podía aplazar el disparo anterior. Se verificó presión real además de la política determinista. |
+| 8a5880e | La cuota por bytes ya se descontaba en el bucle real. Faltaban carpetas implícitas, interrupción durante una llamada nativa y defensa frente al reemplazo del directorio temporal. |
+| 21bc149, f37cf00 | Mantener la paginación adaptativa. Los repintados de Detalles sustituían filas e iconos completos incluso en documentos sin miniaturas. Se comprobó la reutilización en el DOM. |
+| 92d25d4, 87b677e | Conservar los bloqueos de dependencias. Se repitieron las puertas de calidad localmente. El aviso de GLib sigue requiriendo seguimiento y esta fase no ejecutó GitHub Actions. |

@@ -12,3 +12,11 @@ La aplicación distribuida se compone de tres partes. El contrato de `frontend/b
 | Legado | `tests/bridge-contract.json` enumera las 68 funciones que se obtenían por expresión regular de preload. `scripts/check-frontend.mjs` comprueba su presencia. El código original permanece en `docs/legacy-electron/`, fuera de `frontendDist`. Se conservan LICENSE y `docs/UPSTREAM.md`. |
 
 No se añadió un framework. El verificador web ejecutó las funciones de ambos HTML con el arranque de Explorer inhibido explícitamente. El número de métodos es una prueba de presencia, sin garantía de equivalencia semántica. Persisten dependencias de variables globales entre los módulos web. La separación restante necesita pruebas de navegación simultánea, foco y restauración antes de mover más código.
+
+## Decisiones de la segunda fase
+
+- `network_servers/removal.rs` recibe la responsabilidad del diario y del bloqueo entre procesos. El código GTK y el puente siguen usando los mismos métodos. `desktop_tools::mount_uri` normaliza el puerto NFS para GVfs sin alterar el identificador persistente.
+- `performance::Resources::try_automation` reserva capacidad sin bloquear al planificador compartido. El motivo de espera se guarda en la revisión vigente en `automation-rules.json`. Los eventos ordinarios siguen en memoria. Ninguna marca concede permisos para ejecutar.
+- `conversion/hardware.rs` comparte un único sondeo entre ventanas. La apertura del dispositivo se realiza desde FFmpeg. Las consultas tienen un límite propio aunque una llamada del controlador no vuelva.
+- La aplicación llama a `archive_worker` antes de inicializar GTK. En la vía integrada el ejecutable se invoca a sí mismo por `/proc/self/exe`. El proceso lector recibe el archivo abierto por la entrada estándar y un directorio de trabajo privado. Solo el padre decide la publicación. Está separado por proceso, sin un nuevo aislamiento de permisos del sistema.
+- `frontend/virtual-folders.js` mantiene una referencia a la entrada actual por fila visible. Se vuelve al renderizado general al cambiar de sección, durante un arrastre o cuando hay miniaturas. No se mantiene una tabla adicional de cien mil nodos.
