@@ -811,6 +811,15 @@ mod tests {
         assert_eq!(read(&core).unwrap().len(), 2);
         assert_eq!(fs::read(&path).unwrap(), b"{");
         fs::remove_file(&path).unwrap();
+        // Exercise an actual failed temporary-file creation under an unprivileged uid.
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = fs::metadata(&core.config_dir).unwrap().permissions();
+        fs::set_permissions(&core.config_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        if tempfile::NamedTempFile::new_in(&core.config_dir).is_err() {
+            assert!(remove_server(&core, &s, || panic!("must not clear")).is_err());
+            assert_eq!(read(&core).unwrap().len(), 2);
+        }
+        fs::set_permissions(&core.config_dir, permissions).unwrap();
         let result = remove_server(&core, &s, || Err("locked".into())).unwrap();
         assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
         assert!(read(&core).unwrap().is_empty());
