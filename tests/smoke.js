@@ -1507,6 +1507,16 @@
     }finally{api.pickFolder=picker;}
     albumButton('Cerrar').click();
     await waitFor(()=>!album(),'ZIP closes');
+    const extraction=root+'/.archive-qa';
+    if((await api.stat(extraction)).ok===1){
+      const extract=path=>api.analyzeFiles(++searchSeq,'archiveExtract',path,[path]);
+      const good=await extract(extraction+'/valid.zip');
+      if(good.ok!==1)throw Error(good.error);
+      check('Native extraction publishes under a new name on conflict',
+        good.paths?.length===1&&good.paths[0]!==extraction+'/personal.txt');
+      const bad=await extract(extraction+'/invalid.zip');
+      check('Native extraction refuses an unsafe second member',bad.ok===0&&bad.error.includes('Ruta no válida'));
+    }
     await checkPhotos(root,check);
     clearTimeout(_sessTmr);await queueSessionSave(sessionData());
     await measureWindow('before');

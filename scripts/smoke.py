@@ -112,6 +112,15 @@ def main():
         root = Path(folder)
         files = root / 'files'
         files.mkdir()
+        extraction = files / '.archive-qa'
+        if not shutil.which('ark'):
+            extraction.mkdir()
+            (extraction / 'personal.txt').write_bytes(b'keep')
+            with zipfile.ZipFile(extraction / 'valid.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('personal.txt', b'copy' * 100000)
+            with zipfile.ZipFile(extraction / 'invalid.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('partial.txt', b'partial')
+                archive.writestr('../escaped.txt', b'unsafe')
         large = files / 'grande'
         large.mkdir()
         # Sparse input keeps a real cancellable hash alive while a second window opens.
@@ -290,6 +299,14 @@ def main():
                 data.update(ok=False, error='The extracted ZIP member differs from the selected original')
             else:
                 data['results'].append('ZIP extraction preserves the selected original bytes')
+        if data.get('ok') and extraction.exists():
+            items = [p for p in extraction.iterdir() if p.name not in ('personal.txt', 'valid.zip', 'invalid.zip')]
+            if ((extraction / 'personal.txt').read_bytes() != b'keep' or len(items) != 1
+                    or not items[0].is_file() or items[0].read_bytes() != b'copy' * 100000
+                    or (files / 'escaped.txt').exists()):
+                data.update(ok=False, error='Unexpected publication, data loss or leftover temporary files')
+            else:
+                data['results'].append('Native archive worker preserves existing bytes and removes the failed stage')
         if data.get('ok') and data.get('expectClose'):
             saved = json.loads((root / 'config/session.json').read_text())
             if saved != data['expectedSession'] or process.returncode != 0:
