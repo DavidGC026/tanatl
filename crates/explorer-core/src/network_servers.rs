@@ -17,6 +17,7 @@ use std::{
 };
 
 mod removal;
+mod secrets;
 pub(crate) use removal::registry_lock;
 use removal::remove_server;
 
@@ -39,6 +40,8 @@ struct Server {
     domain: String,
     identity: String,
     wallet: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    generation: String,
     policy: String,
     #[serde(default)]
     favorite: bool,
@@ -147,6 +150,7 @@ fn profile(v: &Value) -> Result<Server, String> {
         user: user.into(),
         domain: domain.into(),
         identity: identity.into(),
+        generation: String::new(),
         wallet: v["wallet"] == true,
         policy: policy(v["policy"].as_str().unwrap_or("open"))?,
         favorite: false,
@@ -173,7 +177,7 @@ fn read(core: &ExplorerCore) -> Result<Vec<Server>, String> {
         .map(|v| {
             let s: Server =
                 serde_json::from_value(v.clone()).map_err(|_| "Equipo guardado no válido.")?;
-            if s.id != profile(v)?.id {
+            if s.id != profile(v)?.id || !secrets::valid(&s.key()) {
                 return Err("La identidad del equipo guardado cambió. Revisa el acceso.".into());
             }
             if s.pins.len() > 128 || s.pins.iter().any(|p| p.validate(&s).is_err()) {
@@ -261,7 +265,7 @@ fn wallet(action: &str, s: &Server, password: Option<&str>) -> Result<String, St
     if action == "store" {
         cmd.arg(format!("--label=Tanatl · {}", s.name));
     }
-    cmd.args(["application", APP, "server", &s.id]);
+    cmd.args(["application", APP, "server", &s.key()]);
     // The validated input fits in Linux PIPE_BUF. Never send secrets in argv.
     let input = if let Some(p) = password {
         let (reader, mut writer) =
@@ -290,10 +294,11 @@ fn wallet(action: &str, s: &Server, password: Option<&str>) -> Result<String, St
 }
 // SearchItems reports locked matches separately, without requesting a desktop prompt.
 fn wallet_ready(s: &Server) -> bool {
-    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
-        return false;
-    };
-    let attrs = HashMap::from([("application", APP), ("server", s.id.as_str())]);
+    wallet_state(&s.key()).is_some_and(|(open, _)| open)
+}
+fn wallet_state(key: &str) -> Option<(bool, bool)> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    let attrs = HashMap::from([("application", APP), ("server", key)]);
     bus.call_sync(
         Some("org.freedesktop.secrets"),
         "/org/freedesktop/secrets",
@@ -306,7 +311,12 @@ fn wallet_ready(s: &Server) -> bool {
         gio::Cancellable::NONE,
     )
     .ok()
-    .is_some_and(|r| r.child_value(0).n_children() > 0)
+    .map(|r| {
+        (
+            r.child_value(0).n_children() > 0,
+            r.child_value(1).n_children() > 0,
+        )
+    })
 }
 fn open(
     core: &ExplorerCore,
@@ -387,6 +397,7 @@ pub(crate) fn call(
         let guard = registry_lock(core)?;
         let epoch = guard.epoch;
         if method == "netServers" {
+            secrets::retry(core);
             let servers = read(core)?;
             let warnings = std::mem::take(&mut *core.servers.warnings.lock().unwrap());
             return Ok(json!({"ok":1,"servers":servers,"epoch":epoch,"warnings":warnings}));
@@ -423,37 +434,46 @@ pub(crate) fn call(
             {
                 return Err("Guarda la contraseña en el llavero o usa una llave SSH para iniciar automáticamente.".into());
             }
-            let old = read(core)?.into_iter().find(|p| p.id == s.id);
+            let mut all = read(core)?;
+            let old = all.iter().find(|p| p.id == s.id).cloned();
+            if old.is_none() && all.len() >= 128 {
+                return Err("Se alcanzó el límite de equipos guardados.".into());
+            }
             if let Some(expected) = args.get(1).and_then(Value::as_str) {
                 if expected != s.id || old.is_none() {
                     return Err("El equipo se eliminó o cambió durante la conexión.".into());
                 }
             }
-            if s.wallet && !pass.is_empty() {
-                wallet("store", &s, Some(pass))?;
+            if let Some(existing) = old.as_ref() {
+                s.favorite = existing.favorite;
+                s.tags = existing.tags.clone();
+                s.tailnet = peer.clone().or_else(|| existing.tailnet.clone());
+                s.recent = existing.recent.clone();
+                s.pins = existing.pins.clone();
             }
-            if s.wallet && pass.is_empty() && !old.as_ref().is_some_and(|p| p.wallet) {
-                return Err("Introduce la contraseña que quieres recordar.".into());
-            }
-            if !s.wallet && old.as_ref().is_some_and(|p| p.wallet) {
-                clear_wallet(&s.id)?;
-            }
-            update(core, |all| {
-                if let Some(existing) = all.iter_mut().find(|p| p.id == s.id) {
-                    s.favorite = existing.favorite;
-                    s.tags = existing.tags.clone();
-                    s.tailnet = peer.clone().or_else(|| existing.tailnet.clone());
-                    s.recent = existing.recent.clone();
-                    s.pins = existing.pins.clone();
-                    *existing = s.clone()
-                } else {
-                    if all.len() >= 128 {
-                        return Err("Se alcanzó el límite de equipos guardados.".into());
+            secrets::change(
+                core,
+                old.as_ref(),
+                &mut s,
+                pass,
+                |p, pw| wallet("store", p, Some(pw)).map(|_| ()),
+                |next| {
+                    if let Some(existing) = all.iter_mut().find(|p| p.id == next.id) {
+                        *existing = next.clone();
+                    } else {
+                        all.push(next.clone());
                     }
-                    all.push(s.clone())
-                }
-                Ok(())
-            })?;
+                    storage::save(&core.config_dir, CONFIG, &json!(all))?;
+                    if configure_login(core, all.iter().any(|p| p.policy == "login")).is_err() {
+                        core.servers.warnings.lock().unwrap().push(
+                            "Se guardó el equipo, pero no se pudo actualizar el inicio automático."
+                                .into(),
+                        );
+                    }
+                    Ok(())
+                },
+                clear_wallet,
+            )?;
             let mut cache = core.servers.passwords.lock().unwrap();
             if s.wallet || !pass.is_empty() || !s.identity.is_empty() {
                 cache.remove(&s.id);
@@ -558,7 +578,7 @@ pub(crate) fn call(
         }
         if method == "netServerForget" {
             if s.wallet {
-                clear_wallet(&s.id)?;
+                secrets::reserve(core, [s.key()])?;
             }
             core.servers.passwords.lock().unwrap().remove(id);
         }
@@ -577,11 +597,15 @@ pub(crate) fn call(
                     p.policy = next;
                 } else {
                     p.wallet = false;
+                    p.generation.clear();
                     p.policy = "manual".into()
                 }
             }
             Ok(())
         })?;
+        if method == "netServerForget" && s.wallet {
+            secrets::settle(core,Some(id),clear_wallet).map_err(|_| "Perfil desvinculado. Desbloquea el llavero y vuelve a abrir Red para completar el borrado.")?;
+        }
         Ok(json!({"ok":1}))
     })())
 }

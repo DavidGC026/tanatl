@@ -18,6 +18,8 @@ struct Record {
 struct Intent {
     id: String,
     wallet: bool,
+    #[serde(default)]
+    versioned: bool,
 }
 
 pub(crate) struct Guard {
@@ -30,7 +32,7 @@ fn record(core: &ExplorerCore) -> Result<Record, String> {
         &core.config_dir,
         FILE,
         json!({"version":1,"epoch":0,"pending":null}),
-    )?;
+    ).map_err(|_|"No se pudo leer network-removal.json. Conserva la configuración y restaura una copia coherente del registro de red con Tanatl cerrado.")?;
     let r: Record = serde_json::from_value(value)
         .map_err(|_| "Diario de red dañado. Se conservaron los registros.")?;
     if r.version != 1
@@ -55,7 +57,13 @@ pub(crate) fn registry_lock(core: &ExplorerCore) -> Result<Guard, String> {
     file.lock().map_err(|e| e.to_string())?;
     let r = record(core)?;
     if let Some(intent) = r.pending {
-        let warnings = finish(core, r.epoch, &intent, clear_wallet, |_| Ok(()))?;
+        let warnings = finish(
+            core,
+            r.epoch,
+            &intent,
+            |_| Err("pendiente".into()),
+            |_| Ok(()),
+        )?;
         core.servers.warnings.lock().unwrap().extend(warnings);
     }
     Ok(Guard {
@@ -78,7 +86,7 @@ pub(super) fn remove_server(
     core: &ExplorerCore,
     guard: &Guard,
     s: &Server,
-    clear: impl FnOnce(&str) -> Result<(), String>,
+    clear: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Value, String> {
     begin(core, guard, s, clear, |_| Ok(()))
 }
@@ -87,7 +95,7 @@ fn begin(
     core: &ExplorerCore,
     guard: &Guard,
     s: &Server,
-    clear: impl FnOnce(&str) -> Result<(), String>,
+    clear: impl FnMut(&str) -> Result<(), String>,
     mut checkpoint: impl FnMut(Stage) -> Result<(), String>,
 ) -> Result<Value, String> {
     // Check malformed input before the commit point. Never journal passwords or paths.
@@ -103,6 +111,7 @@ fn begin(
         .ok_or("Se agotaron las revisiones de Red")?;
     let intent = Intent {
         id: s.id.clone(),
+        versioned: true,
         wallet: matches.any(|p| p.wallet),
     };
     checkpoint(Stage::Intent)?;
@@ -119,11 +128,15 @@ fn finish(
     core: &ExplorerCore,
     epoch: u64,
     intent: &Intent,
-    clear: impl FnOnce(&str) -> Result<(), String>,
+    clear: impl FnMut(&str) -> Result<(), String>,
     mut checkpoint: impl FnMut(Stage) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let result = (|| -> Result<_, String> {
         let mut servers = read(core)?;
+        // A pending RC1 deletion may already have removed the server record.
+        if intent.wallet && !intent.versioned {
+            secrets::reserve(core, [intent.id.clone()])?;
+        }
         if let Some(s) = servers.iter().find(|p| p.id == intent.id) {
             let mut links = storage::load(&core.config_dir, "networks", json!({"locations":[]}))?;
             let rows = links["locations"]
@@ -134,6 +147,15 @@ fn finish(
             checkpoint(Stage::Locations)?;
             if rows.len() != count {
                 storage::save(&core.config_dir, "networks", &links)?;
+            }
+            if intent.wallet {
+                secrets::reserve(
+                    core,
+                    servers
+                        .iter()
+                        .filter(|p| p.id == intent.id && p.wallet)
+                        .map(Server::key),
+                )?;
             }
             servers.retain(|p| p.id != intent.id);
             checkpoint(Stage::Servers)?;
@@ -146,7 +168,7 @@ fn finish(
             warnings.push("No se pudo actualizar el inicio automático. El perfil eliminado ya no se conectará.".to_owned());
         }
         checkpoint(Stage::Wallet)?;
-        if intent.wallet && clear(&intent.id).is_err() {
+        if intent.wallet && secrets::settle(core, Some(&intent.id), clear).is_err() {
             warnings.push(format!("Perfil eliminado. No se pudo confirmar el borrado de la contraseña. Desbloquea el llavero y revisa la entrada de Tanatl con identificador {} en el gestor de contraseñas.",intent.id));
         }
         checkpoint(Stage::Complete)?;
@@ -381,9 +403,25 @@ mod tests {
             let spec = json!({"type":"smb","host":"offline.invalid","user":format!("{}-{state}",temp.path().file_name().unwrap().to_string_lossy()),"wallet":true,"pass":"qa-only"});
             let s = profile(&spec).unwrap();
             core.call("netServerSave", json!([spec])).unwrap();
+            let s = get(&core, &s.id).unwrap();
             assert!(wallet("lookup", &s, None).is_ok_and(|p| p == "qa-only"));
+            if state == "present" {
+                let mut replacement = s.clone();
+                let failed = secrets::change(
+                    &core,
+                    Some(&s),
+                    &mut replacement,
+                    "qa-new",
+                    |n, p| wallet("store", n, Some(p)).map(|_| ()),
+                    |_| Err("ENOSPC".into()),
+                    clear_wallet,
+                );
+                assert!(failed.is_err());
+                assert!(wallet("lookup", &replacement, None).is_err());
+                assert_eq!(wallet("lookup", &s, None).unwrap(), "qa-only");
+            }
             if state == "missing" {
-                clear_wallet(&s.id).unwrap();
+                clear_wallet(&s.key()).unwrap();
             }
             if state == "locked" {
                 let out = Command::new("gdbus")

@@ -33,7 +33,7 @@ pub(crate) fn call(
     if matches!(method, "loadCfg" | "saveCfg")
         && matches!(
             args.first().and_then(Value::as_str),
-            Some("network-servers" | "network-removal")
+            Some("network-servers" | "network-removal" | "network-secrets")
         )
     {
         return Some(Err("Usa las preferencias de equipos de Red.".into()));
