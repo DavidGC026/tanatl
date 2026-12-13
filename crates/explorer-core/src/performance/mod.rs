@@ -126,6 +126,8 @@ struct State {
     sampled: Option<Instant>,
     recovering: Option<Instant>,
     constrained: bool,
+    pressure: bool,
+    healthy_since: Option<Instant>,
     active: usize,
     conversions: usize,
     extra_threads: usize,
@@ -141,13 +143,23 @@ impl State {
             || hw.memory_pressure.is_some_and(|n| n > 4.)
             || hw.io_pressure.is_some_and(|n| n > 20.)
             || hw.cpu_pressure.is_some_and(|n| n > 50.)
-            || hw.load.is_some_and(|n| n > hw.logical as f64 * 1.5)
-            || hw.on_battery == Some(true);
+            || hw.load.is_some_and(|n| n > hw.logical as f64 * 1.5);
+        // On battery keep the reduced budget, but a healthy laptop can still
+        // execute a single authorized copy without waiting for mains power.
         if busy {
+            self.pressure = true;
+            self.healthy_since = None;
+        } else if self.pressure
+            && now.saturating_duration_since(*self.healthy_since.get_or_insert(now)) >= STABILIZE
+        {
+            self.pressure = false;
+            self.healthy_since = None;
+        }
+        if busy || hw.on_battery == Some(true) {
             self.constrained = true;
             self.recovering = None;
         } else if self.constrained
-            && now.duration_since(*self.recovering.get_or_insert(now)) >= STABILIZE
+            && now.saturating_duration_since(*self.recovering.get_or_insert(now)) >= STABILIZE
         {
             self.constrained = false;
             self.recovering = None;
@@ -253,6 +265,8 @@ impl Default for Resources {
                 sampled: None,
                 recovering: None,
                 constrained: false,
+                pressure: false,
+                healthy_since: None,
                 active: 0,
                 conversions: 0,
                 extra_threads: 0,
@@ -351,6 +365,37 @@ impl Resources {
     pub fn budget(&self) -> Budget {
         self.refresh();
         self.state.lock().unwrap().effective().1
+    }
+    // The dispatcher is shared by all rules. Never queue it behind a long
+    // transfer or an interactive operation, even if load changes mid-dispatch.
+    pub(crate) fn try_automation(&self, path: &Path) -> Option<Permit<'_>> {
+        self.refresh();
+        let mut s = self.state.lock().unwrap();
+        let remote = s.mounts.remote(path);
+        let w = Waiter {
+            id: 0,
+            priority: Priority::Background,
+            remote,
+            conversion: false,
+            exclusive: None,
+        };
+        let budget = s.effective().1;
+        if s.pressure
+            || s.transfer.load(Ordering::Acquire)
+            || !s.eligible(&w, budget)
+            || s.waiting.iter().any(|other| s.eligible(other, budget))
+        {
+            return None;
+        }
+        s.active += 1;
+        s.remote += usize::from(remote);
+        Some(Permit {
+            manager: self,
+            budget: w.budget(budget),
+            exclusive: None,
+            remote,
+            conversion: false,
+        })
     }
     pub(crate) fn defer_refresh(&self) -> bool {
         self.refresh();
@@ -680,6 +725,44 @@ mod tests {
             drop(w.join().unwrap());
         });
     }
+    #[test]
+    fn automation_on_battery_waits_for_real_pressure_and_transfer_recovery() {
+        let m = manager();
+        let now = Instant::now();
+        let path = Path::new("/");
+        let battery = Hardware {
+            logical: 2,
+            on_battery: Some(true),
+            available_mib: Some(2048),
+            ..Hardware::default()
+        };
+        let observe = |hw, t| m.state.lock().unwrap().observe(hw, t);
+        observe(battery.clone(), now);
+        assert!(m.try_automation(path).is_some());
+        for hw in [
+            Hardware {
+                cpu_pressure: Some(90.),
+                ..battery.clone()
+            },
+            Hardware {
+                available_mib: Some(256),
+                ..battery.clone()
+            },
+        ] {
+            observe(hw, now);
+            assert!(m.try_automation(path).is_none());
+            observe(battery.clone(), now + SAMPLE_INTERVAL);
+            assert!(m.try_automation(path).is_none());
+            observe(battery.clone(), now + SAMPLE_INTERVAL + STABILIZE);
+            assert!(m.try_automation(path).is_some());
+        }
+        let transfer = m.state.lock().unwrap().transfer.clone();
+        transfer.store(true, Ordering::Release);
+        assert!(m.try_automation(path).is_none());
+        transfer.store(false, Ordering::Release);
+        assert!(m.try_automation(path).is_some());
+    }
+
     #[test]
     fn pressure_recovers_only_after_stabilization() {
         let m = manager();

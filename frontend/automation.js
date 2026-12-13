@@ -65,8 +65,11 @@ export async function show(ctx) {
   }
   if(result.rules.length) {
     ctx.body.append(el('h3','Reglas guardadas'));
-    for(const entry of result.rules)
-      ctx.action(entry.rule.name+(entry.enabled?' · Activa':' · Desactivada'),()=>edit(ctx,entry.rule,entry));
+    const pending={resources:'En espera de recursos',transfer:'En espera de la transferencia',batch:'Lote pendiente'};
+    for(const entry of result.rules){
+      const state=entry.enabled?(pending[entry.waiting]?pending[entry.waiting]+' · Reintento automático':'Activa'):'Desactivada';
+      ctx.action(entry.rule.name+' · '+state,()=>edit(ctx,entry.rule,entry));
+    }
   }
   const details=el('details');
   details.append(el('summary','Plantillas desactivadas'));

@@ -16,6 +16,7 @@ pub struct Subscription {
     pub sources: Vec<PathBuf>,
     pub minutes: u64,
     pub priority: u8,
+    pub pending: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Grant {
@@ -128,6 +129,10 @@ pub(super) fn configure(
         row["minutes"] = json!(minutes);
         row["revision"] = json!(revision);
     }
+    book["rules"][index]
+        .as_object_mut()
+        .unwrap()
+        .remove("waiting");
     storage::save(&core.config_dir, STORE, book)?;
     Ok(json!({"ok":1,"revision":revision}))
 }
@@ -163,6 +168,7 @@ pub fn subscriptions(core: &ExplorerCore) -> Result<Vec<Subscription>, String> {
                 .filter(|m| (1..=10080).contains(m))
                 .ok_or("Intervalo inválido")?,
             priority: rule.priority,
+            pending: row["waiting"].is_string(),
         });
     }
     list.sort_by_key(|s| std::cmp::Reverse(s.priority));
@@ -177,6 +183,34 @@ pub fn trigger(
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
     let result = run_trigger(core, subscription, cancel);
+    // The marker carries no paths, token or additional authority. Persist only
+    // transitions. Every retry must revalidate the revision and folder grant.
+    if !cancel.load(Ordering::Acquire) {
+        let _guard = core.tool_preferences.lock().unwrap();
+        let mut book = storage::load(&core.config_dir, STORE, Value::Null)?;
+        if let Some(row) = book["rules"].as_array_mut().and_then(|rows| {
+            rows.iter_mut().find(|row| {
+                row["id"] == subscription.id
+                    && row["revision"] == subscription.revision
+                    && row["enabled"] == true
+            })
+        }) {
+            let reason = result.as_ref().ok().copied().flatten();
+            if row["waiting"].as_str() != reason {
+                if let Some(reason) = reason {
+                    row["waiting"] = json!(reason);
+                } else {
+                    row.as_object_mut().unwrap().remove("waiting");
+                }
+                if let Err(error) = storage::save(&core.config_dir, STORE, &book) {
+                    eprintln!(
+                        "No se pudo guardar la espera de la regla {} · {error}",
+                        subscription.id
+                    );
+                }
+            }
+        }
+    }
     if let Err(error) = &result {
         if !cancel.load(Ordering::Acquire) {
             let book = storage::load(&core.config_dir, STORE, Value::Null)?;
@@ -191,15 +225,15 @@ pub fn trigger(
             }
         }
     }
-    result
+    result.map(|reason| reason.is_some())
 }
 fn run_trigger(
     core: &ExplorerCore,
     subscription: &Subscription,
     cancel: &AtomicBool,
-) -> Result<bool, String> {
+) -> Result<Option<&'static str>, String> {
     if let Some(active) = core.transfers.rule_state(subscription.id) {
-        return Ok(active);
+        return Ok(active.then_some("transfer"));
     }
     let load = || -> Result<Value, String> {
         let book = storage::load(&core.config_dir, STORE, Value::Null)?;
@@ -219,20 +253,16 @@ fn run_trigger(
     };
     let row = load()?;
     let rule: Rule = serde_json::from_value(row["rule"].clone()).map_err(|e| e.to_string())?;
-    let budget = core.resources.budget();
-    if core.resources.describe(&rule.sources[0])["limited"] == true
-        || core.transfers.activity().load(Ordering::Acquire)
-    {
-        return Ok(true);
+    if core.transfers.activity().load(Ordering::Acquire) {
+        return Ok(Some("transfer"));
     }
-    let _permit = core.resources.acquire(
-        crate::performance::Priority::Background,
-        &[&rule.sources[0]],
-        Some(cancel),
-    )?;
+    let Some(permit) = core.resources.try_automation(&rule.sources[0]) else {
+        return Ok(Some("resources"));
+    };
+    let budget = permit.budget;
     let result = simulate_limited(core, &rule, cancel, |_, _| {}, Some(budget.batch.max(1)))?;
     if cancel.load(Ordering::Acquire) || result["executableCount"] == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let _lock = core.tool_preferences.lock().unwrap();
     let row = load()?;
@@ -247,5 +277,5 @@ fn run_trigger(
             true,
         )?;
     }
-    Ok(result["truncated"] == true)
+    Ok((result["truncated"] == true).then_some("batch"))
 }

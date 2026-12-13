@@ -504,6 +504,7 @@ pub(crate) fn call(
             rows[i]["enabled"] = json!(false);
             rows[i]["mode"] = json!("manual");
             rows[i].as_object_mut().unwrap().remove("grant");
+            rows[i].as_object_mut().unwrap().remove("waiting");
             rows[i]["revision"] = json!(revision);
             storage::save(&core.config_dir, STORE, &book)?;
             return Ok(json!({"ok":1,"id":edit_id,"revision":revision}));
