@@ -1,10 +1,12 @@
 //! Explicit file actions: batch rename, trash management and archives (Ark, or a built-in extractor without it).
+mod extract;
 use crate::{
     files::{duplicate_name, operations},
     history::{self, History},
     string_arg,
 };
 use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -217,7 +219,7 @@ pub(crate) fn trash_call(method: &str, args: &[Value]) -> Result<Value, String> 
     }
     Ok(json!({"ok":if errors.is_empty(){1}else{0},"completed":completed,"error":errors.join("\n")}))
 }
-pub(crate) fn archive(args: &[Value]) -> Result<Value, String> {
+pub(crate) fn archive(args: &[Value], cancel: &AtomicBool) -> Result<Value, String> {
     let action = string_arg(args, 0)?;
     let paths = args
         .get(1)
@@ -259,7 +261,7 @@ pub(crate) fn archive(args: &[Value]) -> Result<Value, String> {
         Ok(child) => child,
         // Sin Ark se extrae aquí mismo; comprimir sí necesita su ventana.
         Err(e) if e.kind() == ErrorKind::NotFound && action == "extract" => {
-            return Ok(extract_all(&files));
+            return Ok(extract_batch(&files, cancel));
         }
         Err(e) => {
             return Err(format!(
@@ -273,11 +275,20 @@ pub(crate) fn archive(args: &[Value]) -> Result<Value, String> {
     Ok(json!({"ok":1}))
 }
 
+#[cfg(test)]
 fn extract_all(files: &[PathBuf]) -> Value {
+    extract_batch(files, &AtomicBool::new(false))
+}
+fn extract_batch(files: &[PathBuf], cancel: &AtomicBool) -> Value {
+    let mut budget = extract::Budget::new(cancel);
     let mut created = Vec::new();
     let mut errors = Vec::new();
     for file in files {
-        match extract_here(file) {
+        if let Err(e) = budget.check() {
+            errors.push(e.to_string());
+            break;
+        }
+        match extract_one(file, &mut budget) {
             Ok(path) => created.push(path.to_string_lossy().into_owned()),
             Err(e) => errors.push(format!(
                 "{}: {e}",
@@ -293,76 +304,57 @@ fn extract_all(files: &[PathBuf]) -> Value {
 /// Extrae junto al archivo, como Ark con --autosubfolder: si el contenido es
 /// una sola carpeta o archivo queda tal cual; si no, se agrupa en una carpeta
 /// con el nombre del archivo. Nunca reemplaza lo que ya existe.
+#[cfg(test)]
 fn extract_here(file: &Path) -> Result<PathBuf, String> {
+    extract_one(file, &mut extract::Budget::new(&AtomicBool::new(false)))
+}
+
+fn extract_one(file: &Path, budget: &mut extract::Budget) -> Result<PathBuf, String> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    };
     let parent = file.parent().ok_or("Ruta inválida")?;
     let name = file.file_name().ok_or("Ruta inválida")?;
+    let directory = fs::File::open(parent).map_err(|e| e.to_string())?;
+    let base = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
     let work = tempfile::Builder::new()
         .prefix(".tanatl-extraer-")
-        .tempdir_in(parent)
-        .map_err(|e| format!("No se pudo preparar la extracción: {e}"))?;
-    unpack(file, work.path())?;
-    let entries = fs::read_dir(work.path())
-        .and_then(|list| list.collect::<Result<Vec<_>, _>>())
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&base)
         .map_err(|e| e.to_string())?;
-    if let [only] = entries.as_slice() {
-        let is_dir = only.file_type().map_err(|e| e.to_string())?.is_dir();
-        return place(&only.path(), parent, &only.file_name(), is_dir);
+    let payload = work.path().join("contenido");
+    fs::create_dir(&payload).map_err(|e| e.to_string())?;
+    let root = fs::File::open(&payload).map_err(|e| e.to_string())?;
+    extract::unpack(file, &root, budget).map_err(|e| e.to_string())?;
+    root.sync_all().map_err(|e| e.to_string())?;
+    let meta = fs::symlink_metadata(&payload).map_err(|e| e.to_string())?;
+    let expected = root.metadata().map_err(|e| e.to_string())?;
+    if (meta.dev(), meta.ino()) != (expected.dev(), expected.ino()) {
+        return Err("El temporal cambió durante la extracción".into());
     }
-    let folder = new_folder(parent, &archive_stem(name))?;
-    for entry in entries {
-        fs::rename(entry.path(), folder.join(entry.file_name())).map_err(|e| e.to_string())?;
-    }
-    Ok(folder)
-}
-
-fn unpack(file: &Path, dest: &Path) -> Result<(), String> {
-    // bsdtar (libarchive) abre ZIP, 7z, RAR, ISO y tar; en Arch viene con pacman.
-    match run_extractor("bsdtar", file, dest) {
-        Err(e) if e.is_empty() => {}
-        other => return other,
-    }
-    let lower = file.as_os_str().as_bytes().to_ascii_lowercase();
-    if lower.ends_with(b".zip") {
-        let reader = fs::File::open(file).map_err(|e| e.to_string())?;
-        return zip::ZipArchive::new(reader)
-            .and_then(|mut zip| zip.extract(dest))
-            .map_err(|e| format!("No se pudo extraer el ZIP: {e}"));
-    }
-    if TAR_SUFFIXES.iter().any(|s| lower.ends_with(s.as_bytes())) {
-        return match run_extractor("tar", file, dest) {
-            Err(e) if e.is_empty() => Err("No se encontró tar".into()),
-            other => other,
-        };
-    }
-    Err("Para extraer este formato instala Ark o libarchive (bsdtar)".into())
-}
-
-/// Error vacío: el programa no está instalado.
-fn run_extractor(program: &str, file: &Path, dest: &Path) -> Result<(), String> {
-    let output = match Command::new(program)
-        .arg("-xf")
-        .arg(file)
-        .arg("-C")
-        .arg(dest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-    {
-        Ok(output) => output,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(String::new()),
-        Err(e) => return Err(e.to_string()),
+    let entries = fs::read_dir(&payload)
+        .and_then(|list| list.take(2).collect::<Result<Vec<_>, _>>())
+        .map_err(|e| e.to_string())?;
+    budget.check().map_err(|e| e.to_string())?;
+    let result = match entries.as_slice() {
+        [] => return Err("El archivo está vacío".into()),
+        [only] => place(
+            &only.path(),
+            &base,
+            &only.file_name(),
+            only.file_type().map_err(|e| e.to_string())?.is_dir(),
+        )?,
+        _ => place(&payload, &base, &archive_stem(name), true)?,
     };
-    if output.status.success() {
-        return Ok(());
-    }
-    let detail = String::from_utf8_lossy(&output.stderr);
-    let detail = detail
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
-    Err(format!("No se pudo extraer. {}", detail.trim()))
+    let target = parent.join(result.file_name().ok_or("Destino inválido")?);
+    directory.sync_all().map_err(|e| {
+        format!(
+            "Se publicó {} pero falló la sincronización: {e}",
+            target.display()
+        )
+    })?;
+    Ok(target)
 }
 
 const TAR_SUFFIXES: [&str; 9] = [
@@ -403,22 +395,6 @@ fn place(source: &Path, parent: &Path, name: &OsStr, is_dir: bool) -> Result<Pat
         }
     }
     Err("Hay demasiados elementos con el mismo nombre".into())
-}
-
-fn new_folder(parent: &Path, name: &OsStr) -> Result<PathBuf, String> {
-    for n in 1..1000 {
-        let target = if n == 1 {
-            parent.join(name)
-        } else {
-            parent.join(duplicate_name(name, true, n))
-        };
-        match fs::create_dir(&target) {
-            Ok(()) => return Ok(target),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("Hay demasiadas carpetas con el mismo nombre".into())
 }
 
 #[cfg(test)]
@@ -465,7 +441,7 @@ mod tests {
         assert!(rename_plan(&o).is_err());
     }
 
-    fn write_zip(path: &Path, files: &[(&str, &str)]) {
+    pub(super) fn write_zip(path: &Path, files: &[(&str, &str)]) {
         use std::io::Write;
         use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
         let mut zip = ZipWriter::new(fs::File::create(path).unwrap());
@@ -571,11 +547,37 @@ mod tests {
     }
 
     #[test]
+    fn archive_rejects_links_and_duplicate_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let source = dir.join("src");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("first"), "unchanged").unwrap();
+        fs::hard_link(source.join("first"), source.join("second")).unwrap();
+        std::os::unix::fs::symlink("first", source.join("link")).unwrap();
+        for pair in [["first", "second"], ["first", "link"], ["first", "first"]] {
+            let file = dir.join("test.tar");
+            assert!(Command::new("tar")
+                .arg("-cf")
+                .arg(&file)
+                .arg("-C")
+                .arg(&source)
+                .args(pair)
+                .status()
+                .unwrap()
+                .success());
+            assert!(extract_here(&file).is_err());
+            assert!(!dir.join("first").exists());
+            assert!(leftovers(dir).is_empty());
+        }
+    }
+
+    #[test]
     fn an_archive_cannot_write_outside_its_folder() {
         let t = tempfile::tempdir().unwrap();
         let file = t.path().join("trampa.zip");
         write_zip(&file, &[("../fuera.txt", "x"), ("dentro.txt", "y")]);
-        let _ = extract_all(std::slice::from_ref(&file));
+        assert_eq!(extract_all(std::slice::from_ref(&file))["ok"], 0);
         assert!(!t.path().join("fuera.txt").exists());
         assert!(leftovers(t.path()).is_empty());
     }

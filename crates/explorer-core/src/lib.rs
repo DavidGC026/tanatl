@@ -110,6 +110,14 @@ impl ExplorerCore {
         network_servers::login(self)
     }
 
+    pub fn extract_archive(
+        &self,
+        paths: &Value,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Value, String> {
+        actions::archive(&[json!("extract"), paths.clone()], cancel)
+    }
+
     /// Arguments are the positional array used by the renderer's `window.api`.
     /// Operational errors remain errors, so adapters can render `{ok:0,error}`.
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
@@ -161,7 +169,7 @@ impl ExplorerCore {
             return zip_photos::call(method, args);
         }
         if method == "archive" {
-            return actions::archive(args);
+            return actions::archive(args, &std::sync::atomic::AtomicBool::new(false));
         }
         if method == "trashList" {
             return actions::trash_call(method, args);

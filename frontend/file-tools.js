@@ -63,7 +63,11 @@
     }
     fields.addEventListener('input',()=>preview().catch(showAppError));await preview();
   }
-  async function archive(action,paths){checked(await api.archive(action,paths));}
+  async function archive(action,paths){
+    if(action!=='extract')return checked(await api.archive(action,paths));
+    const result=checked(await api.analyzeFiles(++searchSeq,'archiveExtract',paths[0],paths));
+    if(result.paths?.length)await refreshAllPanes();
+  }
   function context(menu,path,isDir){
     const selection=selectedEntries(ct()),paths=selection.some(e=>e.path===path)?selection.map(e=>e.path):[path];menu.append(el('div',undefined,'csp'));
     function item(label,fn,before=null){const b=button(label,()=>{hideCtx();return fn();});b.className='ci';menu.insertBefore(b,before);return b;}

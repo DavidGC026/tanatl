@@ -267,6 +267,7 @@ async fn backend_call(
                 | "semanticIndex"
                 | "gitOperation"
                 | "tailnet"
+                | "archiveExtract"
                 | "connectionMount"
         ) {
             return Err("Análisis desconocido".into());
@@ -315,7 +316,16 @@ async fn backend_call(
                 .acquire(priority, &paths, Some(&run.cancel))
                 .and_then(|_permit| {
                     run.running();
-                    if mode == "connectionMount" {
+                    if mode == "archiveExtract" {
+                        let value = core.extract_archive(&git_options, &run.cancel)?;
+                        if value["ok"] == 0 {
+                            return Err(value["error"]
+                                .as_str()
+                                .unwrap_or("No se pudo extraer")
+                                .to_owned());
+                        }
+                        Ok(value)
+                    } else if mode == "connectionMount" {
                         explorer_core::connections::profile_task(
                             &core,
                             "connectionMount",
