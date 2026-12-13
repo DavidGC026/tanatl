@@ -1,6 +1,6 @@
 # Cambios en preparación para 0.12
 
-## Segunda fase, sin cambio de versión
+## Segunda fase, candidata local 0.12.0-rc.1
 
 - La eliminación de equipos usa una intención persistente y una generación para descartar respuestas anteriores. Se corrigió la correspondencia de montajes NFS en GVfs.
 - El sondeo de vídeo tiene presupuesto y estado terminal. Las reglas aplazadas por recursos muestran su motivo y vuelven a intentarlo.

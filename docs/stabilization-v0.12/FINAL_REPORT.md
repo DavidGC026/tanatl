@@ -1,25 +1,26 @@
-# Tanatl · Resultado de la fase de estabilización
+# Tanatl | Resultado de la segunda fase
 
-**Recomendación de ingeniería — aplazar la candidata 0.12.0.** Se corrigió el problema principal de persistencia y se verificó en dos ventanas nativas con perfiles de prueba. Siguen abiertos el smoke general, integraciones con montajes y credenciales reales, y la validación de rendimiento en los equipos objetivo. Se mantiene 0.11.0 en los manifiestos de aplicación.
+**Dictamen favorable para una candidata local de pruebas. Se aplaza la distribución estable.** En la rama `astra/stabilization-v0.12` se partió de `e713ce11d44d8d85f3c757315b862994558baa76` y se preparó la candidata `0.12.0-rc.1` en `a66260d6b1dc6ce3e4c9bd5708699fcee5051a42`. Los commits posteriores completan los informes. Se mantuvo intacta la rama principal. No hubo publicación ni despliegue.
 
-Los cambios permanecen en `astra/stabilization-v0.12`, con base `269df5639dfe4c90c6da6f9f7c2f8efa18811533`. Para identificar la revisión, los archivos y los commits desde la raíz se puede ejecutar
+## Cambios que condicionan la decisión
+
+| Área | Hallazgo y solución | Comprobación |
+| --- | --- | --- |
+| Conexiones | Una compensación en memoria podía perderse entre JSON. `network_servers/removal.rs` registra la intención, ordena las escrituras durables y termina la baja al reabrir. Las generaciones descartan respuestas anteriores. | [SIGKILL, ENOSPC y carreras](NETWORK_CRASH_RECOVERY.md). Se eliminó una cuenta SSHFS y persistió otra tras reabrir. |
+| Servidores | Los puertos NFS predeterminados y explícitos podían no coincidir. Se normalizó la detección de GVfs sin cambiar identificadores guardados. Se conservó la distinción entre perfil, secreto y montaje. | [Samba, SSHFS, SFTP, NFS, WebDAV y llavero](NETWORK_CONNECTIONS_FIX.md). No se tocaron datos del propietario ni se forzaron desmontajes. |
+| Vídeo | Un fallo transitorio de FFmpeg se retenía y la prueba esperaba únicamente el mensaje de éxito. `conversion/hardware.rs` acota el trabajo y permite utilizar CPU verificada. | [212 comprobaciones ordinarias y 277 en la variante con servidores](NATIVE_SMOKE_REPORT.md). El mismo bloqueo inducido que detenía la base tras 165 superó la serie de 209 de esa revisión. |
+| Reglas | El permiso de ejecución podía perderse al esperar recursos. `automation_watch.rs` conserva el estado y permite cancelar y recuperar el trabajo. | [Dos reglas en 1.536 MiB](ROOT_CAUSE_ANALYSIS.md), más los casos deterministas. |
+| Comprimidos | La cancelación cooperativa podía demorarse dentro de una llamada bloqueante del lector. El padre controla el proceso y la publicación. Se cuentan los datos, entradas y nodos de salida. | [Límites y pruebas de error](SECURITY_REVIEW.md). Se verificó que el archivo preexistente conservase sus bytes. |
+| Listado | La reconstrucción de filas al desplazar la vista Detalles trabajaba de más. `frontend/virtual-folders.js` y `frontend/explorer.html` reutilizan las filas elegibles. | [Rendimiento](PERFORMANCE_REPORT.md). En la simulación, 51 lecturas y 4,45 → 1,70 ms de desplazamiento. En WebKitGTK ligero, 200 lecturas y 36/14 → 5/5 ms. El tiempo de carga total varió en ambos sentidos. |
+
+## Límites de la validación
+
+Los cortes de proceso y volúmenes temporales llenos no demuestran la durabilidad ante corte de energía. La publicación segura en SSHFS necesita soporte para RENAME_NOREPLACE, probado en 3.7.7. La instalación de Debian 13 puede ofrecer un cliente anterior. No se desactivaron las comprobaciones de identidad, de escritores ni de sobrescritura. El sistema operativo y el llavero pueden conservar recursos después de retirar el perfil. Hay advertencias de bibliotecas de terceros. No se constató el objetivo de 250 ms o 250 MiB de RSS. Las series de 30 y 60 minutos y los ensayos en Xvfb tienen condiciones distintas de las de un escritorio físico.
+
+Consultar la [matriz de aceptación](RC1_VALIDATION.md), las [pruebas pendientes en hardware](PHYSICAL_TEST_CHECKLIST.md) y los [pasos de instalación y hashes](RELEASE_CHECKLIST.md). Para reproducir la lista exacta de archivos y cambios desde la primera fase, ejecutar desde la raíz del repositorio
 
 ```sh
 git rev-parse HEAD
-git diff --name-status 269df56..HEAD
-git log --oneline --reverse 269df56..HEAD
+git diff --name-status e713ce1..HEAD
+git log --oneline --reverse e713ce1..HEAD
 ```
-
-## Balance
-
-| Área | Resultado de la rama | Referencia |
-| --- | --- | --- |
-| Red | Se eliminan perfiles y accesos heredados sin borrar contenido remoto. Se verificó cancelar, cerrar, abrir de nuevo y conservar otra cuenta. | [Red](NETWORK_CONNECTIONS_FIX.md) |
-| Archivos | Revalidación en papelera y deshacer, verificación de reanudación y publicación, cuotas en el extractor integrado. | [Auditoría](AUDIT_REPORT.md) |
-| Automatización | Cinco repeticiones bajo presión con observador real y política controlada. Pendiente confirmar la causa exacta en CI. | [Diagnóstico](ROOT_CAUSE_ANALYSIS.md) |
-| Pruebas | 237 del núcleo y 9 de Tauri aprobadas. Cuatro de las nueve omitidas se probaron por separado. Frontend y smoke de red aprobados. El smoke general venció a 90 s. | [Matriz](REGRESSION_TESTS.md) |
-| Seguridad | Bloqueos actualizados. Quedan advertencias de GLib y paquetes sin mantenimiento. | [Revisión](SECURITY_REVIEW.md) |
-| Rendimiento | 200 → 51 llamadas de paginación simulada. RSS de producción de 377,57 y 410,25 MiB en el invitado. No se cumplieron las metas en estas muestras. | [Rendimiento](PERFORMANCE_REPORT.md) |
-| Interfaz | Se mantiene el diseño de Windows 11 y DVG. Falta revisión física de compositor, accesibilidad y periféricos. | [UX](UX_AUDIT.md) |
-
-El [plan](IMPLEMENTATION_PLAN.md), la [arquitectura](ARCHITECTURE_REVIEW.md), el [registro de cambios](CHANGELOG.md) y la [lista de salida e instalación local](RELEASE_CHECKLIST.md) completan la entrega. El ejecutable se compiló sin empaquetado ni arnés QA. No se instaló la aplicación, no se publicaron cambios ni se modificó main.
