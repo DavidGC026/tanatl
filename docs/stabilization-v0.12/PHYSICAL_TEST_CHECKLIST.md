@@ -16,3 +16,11 @@ Estas comprobaciones están pendientes. Las pruebas de procesos, VMs y servicios
 - [ ] Repetir la [serie de rendimiento](PERFORMANCE_REPORT.md) en 2 núcleos y 4 GiB, 4 núcleos y 8 GiB, y una estación de trabajo. Medir arranque con cachés frías y calientes, reposo, miniaturas y 60 minutos de trabajo local y remoto por versión. Incluir un trabajo largo de transferencia con reglas activas. Comparar siempre el mismo escritorio, resolución, perfil y hardware.
 - [ ] Comprobar foco de teclado, lector de pantalla, arrastre entre aplicaciones, ventanas pequeñas, dos paneles, temas y escalado fraccional. Verificar la presentación de avisos de recursos y de error de red.
 - [ ] Construir e instalar en Arch y DVG OS sin simular dependencias. Repetir instalación y actualización en Ubuntu compatible, revisar permisos y verificar que desinstalar conserva datos personales. Revisar los avisos del sistema y de RustSec y, separadamente, los dos casos OAuth en cuentas desechables si se habilita ese proveedor.
+
+## Requisitos adicionales de RC2
+
+- [ ] Confirmar en Debian 13 el montaje restringido con 3.7.3. Repetir en Arch y DVG OS con 3.7.7 o posterior, servidor SFTP de laboratorio y colisión concurrente. Comparar los hashes de origen y destino.
+- [ ] Probar ZIP/TAR con ACL, máscara 077, NAS SMB y SSHFS, suspensión y desconexión durante la extracción. Bloquear los espacios de nombres y verificar el aviso, ausencia de publicación y conservación de los datos.
+- [ ] Eliminar durante la autenticación desde dos sesiones. Repetir con un lector externo, una transferencia y un montaje de otro usuario. Comprobar el llavero antes y después de la recuperación sin copiar secretos al informe.
+- [ ] Probar la receta completa en Arch y DVG OS limpios, incluyendo preparación de dependencias, compilación y actualización. Verificar el manifiesto instalado y el lanzador en Hyprland, Plasma y XFCE.
+- [ ] Repetir el recorrido de ventana secundaria bajo carga y la medición de arranque en hardware comparable. Registrar fallos, versiones de WebKitGTK y tiempos de respuesta sin cambiar los límites de las pruebas.

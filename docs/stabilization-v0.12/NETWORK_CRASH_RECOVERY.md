@@ -32,3 +32,24 @@ En una VM desechable se llenó realmente un tmpfs de 256 KiB después de confirm
 El orden se aplica a los lectores actuales de Tanatl. Un lector externo de los JSON puede observar una fase intermedia. Un cliente antiguo que ignore el bloqueo o una restauración manual de archivos no participa en el protocolo. Entre el cambio de nombre y la sincronización del directorio, un fallo físico puede dejar visible la versión anterior o la nueva. Si la intención es visible se completa, sin deshacer la baja. No se promete persistencia de una escritura sin confirmar ni protección frente a corrupción física.
 
 Ni Linux ni el gestor de secretos participan en el diario. Una solicitud de montaje ya entregada al sistema podría terminar después. No recrea el perfil y se deja el montaje disponible. Si falla el borrado de una contraseña, el aviso incluye el ID para verificarlo en el gestor de secretos. Los avisos son de sesión y no constituyen un recibo durable del llavero. Las pruebas de energía y almacenamiento real están en [la lista física](PHYSICAL_TEST_CHECKLIST.md).
+
+## RC2 · Contraseñas y recuperación manual
+
+`network_servers/secrets.rs` y `removal.rs` usan el mismo bloqueo entre procesos. Los perfiles de RC1 sin generación siguen leyendo la clave anterior. Una contraseña nueva recibe un sufijo aleatorio de 128 bits, generado en el núcleo y ligado al identificador validado del servidor. La interfaz no elige el sufijo. Antes de contactar con Secret Service se comprueba el límite de equipos. La contraseña viaja por una tubería anónima. `network-secrets.json` contiene únicamente identificadores candidatos a limpieza. Está reservado frente a `loadCfg` y `saveCfg`.
+
+| Punto de interrupción | Estado durable y acción |
+| --- | --- |
+| Antes del diario de claves | El perfil y su credencial siguen vigentes. No se ha enviado la contraseña. |
+| Diario escrito, respuesta del llavero ausente o registro sin publicar | Al consultar Red se compara cada identificador pendiente con las referencias activas. Se conserva la clave anterior. |
+| Registro nuevo publicado | Tras volver a leer el registro y sincronizar su directorio se conserva la nueva y se retira la anterior. |
+| Limpieza interrumpida o llavero bloqueado | Se conserva el trabajo pendiente. Desbloquear y abrir Red. La búsqueda distingue claves bloqueadas de ausentes. Se limitan a dos intentos por pasada y se para al primer fallo. |
+| Baja interrumpida con contraseña | Se registra el identificador antes de retirar el perfil. La recuperación del registro al inicio deja la limpieza de secretos para Red. También se reconoce una intención pendiente de RC1. |
+
+Una solicitud externa con respuesta perdida puede finalizar tarde. El servicio de secretos y el sistema de archivos carecen de un protocolo común de confirmación. El diario reduce el riesgo de residuos y protege las claves activas. No demuestra atomicidad del servicio externo ante cortes eléctricos o una respuesta que llegue después de la comprobación de ausencia. En particular, no se debe restaurar sólo el JSON de una versión previa suponiendo que la contraseña anterior sigue en el llavero.
+
+### Diario ilegible
+
+1. Cerrar todas las ventanas y el cliente de inicio de sesión. Impedir el autoinicio mientras dure la recuperación. Conservar el directorio de configuración completo con permisos privados y guardar una copia de seguridad aparte. Normalmente se encuentra en `$XDG_CONFIG_HOME/tanatl` o `~/.config/tanatl`. Comprobar también el directorio heredado antes de actuar.
+2. Examinar sin modificar los JSON `network-removal`, `network-secrets`, `network-servers`, `networks` y `connections-system`. Comprobar espacio, propiedad y permisos. Resolver primero el problema de almacenamiento. Un diario válido se reprocesa al reabrir. No vaciarlo ni reducir la revisión.
+3. Si los datos están dañados, trabajar en una copia aislada, sin red ni llavero real. Restaurar sólo un conjunto coherente y conocido que contemple las bajas confirmadas. Contrastar cuentas, credenciales referenciadas y políticas de inicio. Si no existe evidencia suficiente para reconstruir la última intención, conservar el bloqueo y solicitar revisión manual. El explorador de archivos locales sigue disponible.
+4. Tras validar la copia, recuperar el conjunto con la aplicación cerrada y revisar Red antes de habilitar el autoinicio. No borrar credenciales por nombre del servidor, ni retirar llaves SSH compartidas.
