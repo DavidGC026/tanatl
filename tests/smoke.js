@@ -33,6 +33,40 @@
     throw Error(label);
   }
   const windowLabel = window.__TAURI__.window.getCurrentWindow().label;
+  async function measureLargeFolder(){
+    await explorerReady;
+    const root=await api.homedir(),pane=focusedPane(),tab=ct();
+    tab.vm='list';
+    let calls=0;
+    const read=api.readdirPaged;
+    api.readdirPaged=(...args)=>{calls++;return read(...args);};
+    const start=performance.now();
+    await nav(root+'/large',false,false);
+    const firstMs=performance.now()-start;
+    while(pane.paging)await sleep(10);
+    const totalMs=performance.now()-start;
+    if(tab.filtered.length!==100000||new Set(tab.filtered.map(e=>e.path)).size!==100000)
+      throw Error('Listado nativo incompleto');
+    const samples=[];
+    for(let i=1;i<=30;i++){
+      pane.el.scrollTop=pane.el.scrollHeight*i/31;
+      const before=performance.now();
+      buildContent(pane,true);
+      void pane.el.offsetHeight;
+      samples.push(performance.now()-before);
+      const expected=VirtualFolders.visible(pane.layout,pane.el.scrollTop,pane.el.clientHeight)[0].items;
+      const rows=[...pane.el.querySelectorAll('.li')];
+      if(rows.length!==expected.length || rows.some((n,j)=>n.dataset.path!==expected[j].path))
+        throw Error('Contenido obsoleto al desplazar la lista');
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    }
+    samples.sort((a,b)=>a-b);
+    await api.saveCfg('qa-sample',{calls,firstMs,totalMs,profile:resourceInfo.effective,
+      scrollMedianMs:samples[15],scrollP95Ms:samples[28],rows:pane.el.querySelectorAll('.li').length,
+      dom:document.querySelectorAll('*').length});
+    await until(()=>api.loadCfg('qa-sampled',false),'Missing sample');
+    await window.__TAURI__.core.invoke('smoke_report',{report:{ok:true}});
+  }
   async function navigateSession(minutes){
     await explorerReady;
     const root=await api.homedir(), start=performance.now();
@@ -70,6 +104,11 @@
     document.querySelector('.titlebar .wb .cl').click();
   }
   if(windowLabel==='main'||windowLabel.startsWith('explorer-')){
+    if(await api.loadCfg('qa-large',false)){
+      try{await measureLargeFolder();}
+      catch(e){await window.__TAURI__.core.invoke('smoke_report',{report:{ok:false,error:String(e),stack:e.stack}});}
+      return;
+    }
     const minutes=await api.loadCfg('qa-duration',0);
     if(minutes){
       try{await navigateSession(minutes);}
