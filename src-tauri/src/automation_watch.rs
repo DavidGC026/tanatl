@@ -341,6 +341,94 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Requires an isolated VM under real pressure and a controller that releases it"]
+    fn concurrent_rules_resume_once_after_pressure() {
+        let signal = std::env::var_os("TANATL_QA_PRESSURE_SIGNAL").expect("VM controller");
+        let temp =
+            std::env::temp_dir().join(format!("tanatl-recover-{}", getrandom::u64().unwrap()));
+        fs::create_dir(&temp).unwrap();
+        let core = Arc::new(
+            ExplorerCore::with_dirs(temp.join("home"), temp.join("cfg"), temp.join("cache"))
+                .unwrap(),
+        );
+        let scheduler = Registry::default();
+        assert_eq!(core.resources.describe(Path::new("/"))["limited"], true);
+        for i in 0..2 {
+            let src = temp.join(format!("src{i}"));
+            let dst = temp.join(format!("dst{i}"));
+            fs::create_dir(&src).unwrap();
+            fs::create_dir(&dst).unwrap();
+            let rule = json!({"version":1,"name":format!("Regla {i}"),"description":"","sources":[src],"destination":dst,
+                "kind":"file","any":false,"conditions":[],"excluded":[],"action":"copy","limit":20,"priority":5});
+            let id = core.call("automationSave", json!([rule])).unwrap()["id"].clone();
+            let preview = explorer_core::automation::simulate(
+                &core,
+                &serde_json::from_value(rule).unwrap(),
+                &AtomicBool::new(false),
+                |_, _| {},
+            )
+            .unwrap();
+            core.call("automationMode",json!([{"token":preview["runToken"],"mode":"change","minutes":1,"confirmed":true},id,1])).unwrap();
+            scheduler.reload(core.clone()).unwrap();
+            for n in 0..16 {
+                fs::write(src.join("file"), format!("{i}-{n}")).unwrap();
+            }
+        }
+        let wait = |limit: Duration, check: fn(&serde_json::Value) -> bool| {
+            let start = Instant::now();
+            loop {
+                let result = core.call("automationList", json!([])).unwrap();
+                if check(&result) {
+                    break;
+                }
+                assert!(start.elapsed() < limit, "{result}");
+                thread::sleep(Duration::from_millis(100));
+            }
+        };
+        wait(MAX_BURST, |r| {
+            r["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["waiting"] == "resources")
+        });
+        for i in 0..2 {
+            assert!(!temp.join(format!("dst{i}/file")).exists());
+        }
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(signal)
+            .unwrap();
+        // First sample, 45 seconds of stabilization, then two serialized jobs.
+        wait(RETRY * 5, |r| {
+            r["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["state"] == "completed")
+                .count()
+                == 2
+        });
+        for i in 0..2 {
+            assert_eq!(
+                fs::read_to_string(temp.join(format!("dst{i}/file"))).unwrap(),
+                format!("{i}-15")
+            );
+        }
+        let result = core.call("automationList", json!([])).unwrap();
+        assert_eq!(result["runs"].as_array().unwrap().len(), 2);
+        assert!(result["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["waiting"].is_null()));
+        drop(scheduler);
+        drop(core);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     fn native_change_open_and_schedule_copy_once_and_stop_on_disable() {
         let temp = std::env::temp_dir().join(format!(
             "tanatl-triggers-{}",
