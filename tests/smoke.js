@@ -856,7 +856,10 @@
         const authorized=sshDir+'/authorized_keys';
         if((await api.stat(authorized)).ok)throw Error('The SSH fixture requires a fresh test account');
         const copied=await api.smartCopy(root+'/.ssh/tanatl_fixture.pub',sshDir);
-        check('The SSH test server accepts the temporary public key file',copied.ok===1&&(await api.smartRename(sshDir+'/tanatl_fixture.pub','authorized_keys')).ok===1);
+        if(copied.ok!==1)throw Error('Copia de la clave de prueba por SSHFS: '+copied.error);
+        const installed=await api.smartRename(sshDir+'/tanatl_fixture.pub','authorized_keys');
+        if(installed.ok!==1)throw Error('Activación de la clave de prueba por SSHFS: '+installed.error);
+        check('The SSH test server accepts the temporary public key file',installed.ok===1);
         try{
           await nav(NetworkView.root);await showServerDialog();
           const type=document.getElementById('nType');type.value='sshfs';type.dispatchEvent(new Event('change',{bubbles:true}));

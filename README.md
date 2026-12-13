@@ -157,6 +157,8 @@ La vista rápida de PDF requiere `pdfinfo` y `pdftoppm` (Arch: `poppler`; Debian
 
 SSHFS requiere `sshfs`, OpenSSH y `fusermount3` (Arch: `openssh`/`fuse3`; Debian: `openssh-client`/`fuse3`), y que el servidor permita SFTP. Usa conexión directa al host/IP; no interpreta alias, `ProxyJump` ni opciones de `~/.ssh/config`. Las llaves con frase de acceso deben estar cargadas en el agente SSH. Las huellas se guardan en un archivo privado de Fluent, independiente de `~/.ssh/known_hosts`. Los montajes permanecen disponibles al cerrar Explorer y se reutilizan al abrirlo.
 
+Para publicar copias y renombrar archivos en SSHFS se requiere soporte para `RENAME_NOREPLACE` (SSHFS 3.7.7 o una distribución con soporte equivalente). SSHFS 3.7.3 puede montar y leer, pero rechazar la publicación con «argumento inválido». En ese caso, conserva el original y comprueba el destino antes de reintentar.
+
 ```sh
 npm test
 npm run build:debug
