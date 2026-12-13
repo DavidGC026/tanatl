@@ -1,9 +1,9 @@
 # Procedencia de compilación de Tanatl
 
-La revisión de compilación de RC2 es `bd05afb6f09f635107b5e3c81b8b00fa0aaab5d1`. Los informes posteriores se pueden consultar en la punta de `astra/hardening-rc2`. Para rehacer el artefacto de referencia, usar un árbol separado en esa revisión. Para compilar cualquier otra revisión, generar un manifiesto nuevo desde esa revisión.
+La revisión de compilación de RC2 es `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Los cambios posteriores de CI y los informes se pueden consultar en la punta de `astra/hardening-rc2`. Para rehacer el artefacto de referencia, usar un árbol separado en esa revisión. Para compilar cualquier otra revisión, generar un manifiesto nuevo desde esa revisión.
 
 ```sh
-git worktree add --detach ../tanatl-build bd05afb6f09f635107b5e3c81b8b00fa0aaab5d1
+git worktree add --detach ../tanatl-build 8263a3b8356f20dd19bdf425e9a2f39b77dd14e6
 cd ../tanatl-build
 npm ci --ignore-scripts
 cargo fetch --locked --manifest-path src-tauri/Cargo.toml
@@ -38,8 +38,10 @@ cmp tanatl "$tmp/usr/bin/tanatl"
 cmp provenance.json "$tmp/usr/share/doc/tanatl/provenance.json"
 ```
 
-La entrega contiene un `git bundle` de la rama con historia completa. `git clone -b astra/hardening-rc2 tanatl.bundle recuperado` reconstruye el árbol. `git -C recuperado diff --stat bd05afb HEAD` permite identificar cambios de documentación después de la compilación.
+La entrega contiene un `git bundle` de la rama con historia completa. `git clone -b astra/hardening-rc2 tanatl.bundle recuperado` reconstruye el árbol. `git -C recuperado diff --stat 8263a3b HEAD` permite identificar cambios en informes y CI después de la compilación.
 
 ## Límites
 
 Esto da trazabilidad local ante mezclas accidentales de artefactos. Las sumas no autentican al productor frente a un atacante capaz de sustituir código, manifiesto y recibos. No se ha firmado la entrega ni se garantiza igualdad bit a bit. El compilador, el enlazador, los paquetes del sistema y el entorno de construcción siguen influyendo. Las comprobaciones de cadenas QA complementan la exclusión en compilación y no prueban propiedades generales del programa. Los módulos cargados en tiempo de ejecución y los programas externos no aparecen necesariamente en `DT_NEEDED`.
+
+Para probar el aislamiento se necesitan las opciones de bubblewrap a partir de 0.10. La lista inicial de paquetes de Ubuntu 24.04 contiene 0.9.0 y carece de `--bind-fd` y `--ro-bind-fd`. Se verificó la incorporación de ambas opciones en la fuente upstream 0.10.0. El índice de Ubuntu 26.04 proporciona 0.11.1 y las bibliotecas de desarrollo de GTK3, WebKitGTK 4.1 y VTE. Los trabajos de núcleo y aplicación utilizan esa imagen y el de núcleo comprueba explícitamente la opción antes de ejecutar la prueba del sistema. En Debian 13 se probó 0.12.0. El DEB se dirige a Debian 13 amd64. No se ha probado su compatibilidad con otras distribuciones.
