@@ -228,6 +228,26 @@ impl State {
             .min((b.cpu.saturating_sub(1) / b.conversion_jobs).max(1));
         (id, b)
     }
+    // Reserve capacity for every runnable waiter first. An unrelated request
+    // should not starve a rule when the whole queue fits concurrently.
+    fn spare_after_queue(&self, remote: bool, b: Budget) -> bool {
+        let mut cpu = self.active + self.extra_threads + 1;
+        let mut storage = self.active + 1;
+        let mut network = self.remote + usize::from(remote);
+        for next in self.waiting.iter().filter(|w| self.eligible(w, b)) {
+            storage += 1;
+            network += usize::from(next.remote);
+            cpu += if next.conversion {
+                next.budget(b).encoder_threads.max(1)
+            } else {
+                1
+            };
+            if storage > b.storage || network > b.network || cpu > b.cpu {
+                return false;
+            }
+        }
+        true
+    }
     fn eligible(&self, w: &Waiter, b: Budget) -> bool {
         let b = w.budget(b);
         self.active < b.storage
@@ -383,7 +403,7 @@ impl Resources {
         if s.pressure
             || s.transfer.load(Ordering::Acquire)
             || !s.eligible(&w, budget)
-            || s.waiting.iter().any(|other| s.eligible(other, budget))
+            || !s.spare_after_queue(remote, budget)
         {
             return None;
         }
@@ -562,6 +582,24 @@ mod tests {
         };
         drop(s);
         m
+    }
+    #[test]
+    fn automation_only_uses_a_slot_left_after_all_interactive_waiters() {
+        let m = manager();
+        m.configure(&json!({"performance":"custom","performanceCustom":{"cpu":4,"storage":2}}));
+        let path = Path::new("/tmp");
+        for id in 1..=2 {
+            m.state.lock().unwrap().waiting.push_back(Waiter {
+                id,
+                priority: Priority::Active,
+                remote: false,
+                conversion: false,
+                exclusive: None,
+            });
+            assert_eq!(m.try_automation(path).is_some(), id == 1);
+        }
+        m.state.lock().unwrap().waiting.pop_front();
+        assert!(m.try_automation(path).is_some());
     }
     #[test]
     fn compatible_settings_and_custom_limits() {
