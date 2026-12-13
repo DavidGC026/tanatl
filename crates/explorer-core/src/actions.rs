@@ -125,14 +125,47 @@ pub(crate) fn rename_batch(history: &History, options: &Value) -> Result<Value, 
     Ok(json!({"ok":1,"count":count}))
 }
 
-fn trash_item_value(item: &trash::TrashItem) -> Value {
-    json!({"id":item.id.to_string_lossy(),"name":item.name.to_string_lossy(),"original":item.original_path(),"deleted":item.time_deleted})
+fn trash_source(info: &Path) -> Result<PathBuf, String> {
+    Ok(info
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("Papelera inválida")?
+        .join("files")
+        .join(info.file_stem().ok_or("Papelera inválida")?))
+}
+
+// The trash may reuse the same basename after a restore. A path alone does
+// not identify the entry that was shown when the user confirmed deletion.
+fn trash_id(info: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::MetadataExt;
+    let mut hash = Sha256::new();
+    hash.update(info.as_os_str().as_bytes());
+    for path in [info, &trash_source(info)?] {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("No se pudo comprobar la papelera: {e}"))?;
+        for value in [
+            meta.dev(),
+            meta.ino(),
+            meta.ctime() as u64,
+            meta.ctime_nsec() as u64,
+            meta.len(),
+        ] {
+            hash.update(value.to_le_bytes());
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 pub(crate) fn trash_call(method: &str, args: &[Value]) -> Result<Value, String> {
     let mut items = trash::os_limited::list().map_err(|e| e.to_string())?;
     items.sort_by_key(|i| std::cmp::Reverse(i.time_deleted));
     if method == "trashList" {
-        return Ok(json!({"ok":1,"items":items.iter().map(trash_item_value).collect::<Vec<_>>()}));
+        let mut rows = Vec::new();
+        for item in items {
+            let id = trash_id(Path::new(&item.id))?;
+            rows.push(json!({"id":id,"name":item.name.to_string_lossy(),"original":item.original_path(),"deleted":item.time_deleted}));
+        }
+        return Ok(json!({"ok":1,"items":rows}));
     }
     let options = args.first().ok_or("Falta la selección de la papelera")?;
     if options["confirmed"] != true {
@@ -143,24 +176,27 @@ pub(crate) fn trash_call(method: &str, args: &[Value]) -> Result<Value, String> 
         .ok_or("Falta la selección de la papelera")?;
     // Only current backend-enumerated IDs are accepted. Empty uses the reviewed snapshot,
     // so files newly trashed by another application are never swept into this deletion.
-    let selected: Vec<_> = items
-        .into_iter()
-        .filter(|i| ids.iter().any(|v| v.as_str() == i.id.to_str()))
-        .collect();
+    let requested = ids.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
+    let mut selected = Vec::new();
+    for item in items {
+        let id = trash_id(Path::new(&item.id))?;
+        if requested.contains(id.as_str()) {
+            selected.push((id, item));
+        }
+    }
     if selected.len() != ids.len() {
         return Err("La papelera cambió. Actualiza la lista antes de continuar".into());
     }
     let mut completed = Vec::new();
     let mut errors = Vec::new();
-    for item in selected {
+    for (id, item) in selected {
+        if trash_id(Path::new(&item.id)).as_ref() != Ok(&id) {
+            errors.push("La entrada de papelera cambió. Se conserva su contenido.".to_owned());
+            continue;
+        }
         let result = if method == "trashRestore" {
             let info = Path::new(&item.id);
-            let source = info
-                .parent()
-                .and_then(Path::parent)
-                .ok_or("Papelera inválida")?
-                .join("files")
-                .join(info.file_stem().ok_or("Papelera inválida")?);
+            let source = trash_source(info)?;
             let destination = item.original_path();
             fs::create_dir_all(&item.original_parent)
                 .map_err(|e| e.to_string())
@@ -175,7 +211,7 @@ pub(crate) fn trash_call(method: &str, args: &[Value]) -> Result<Value, String> 
             return Err("Operación de papelera inválida".into());
         };
         match result {
-            Ok(()) => completed.push(item.id.to_string_lossy().into_owned()),
+            Ok(()) => completed.push(id),
             Err(e) => errors.push(format!("{}: {e}", item.name.to_string_lossy())),
         }
     }
@@ -388,6 +424,21 @@ fn new_folder(parent: &Path, name: &OsStr) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trash_selection_expires_when_the_same_path_is_reused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let info = tmp.path().join("info/item.trashinfo");
+        let item = tmp.path().join("files/item");
+        fs::create_dir(tmp.path().join("info")).unwrap();
+        fs::create_dir(tmp.path().join("files")).unwrap();
+        fs::write(&info, "one").unwrap();
+        fs::write(&item, "old").unwrap();
+        let id = trash_id(&info).unwrap();
+        fs::rename(&item, tmp.path().join("saved")).unwrap();
+        fs::write(&item, "new").unwrap();
+        assert_ne!(id, trash_id(&info).unwrap());
+        assert_eq!(fs::read(item).unwrap(), b"new");
+    }
     #[test]
     fn batch_preview_rejects_collisions_and_requires_review() {
         let t = tempfile::tempdir().unwrap();

@@ -107,7 +107,19 @@ impl History {
             }
         }
         let label = action.label.clone();
+        let mut first = true;
         while let Some(change) = action.changes.last() {
+            // A previous step can take minutes (EXDEV). Revalidate each
+            // remaining entry before moving it or sending it to the trash.
+            if !first || action.changes.len() > 1 {
+                operations::unchanged(&change.target, &change.guard).map_err(|_| {
+                    format!(
+                        "{} cambió durante Deshacer. Se detuvo el lote.",
+                        change.target.display()
+                    )
+                })?;
+            }
+            first = false;
             if let Some(source) = &change.source {
                 relocate(&change.target, source)?;
             } else {
