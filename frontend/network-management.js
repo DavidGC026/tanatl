@@ -61,10 +61,13 @@
       result = { ok: 0, code: 'statusunavailable', error: 'No se pudo actualizar el estado de red.' };
     }
     if (current !== generation) return result;
+    const wasFresh=snapshotFresh;
     snapshotReady = true;
     snapshotFresh = result?.ok === 1 && Array.isArray(result.mounts);
     if (snapshotFresh) {
-      mounts = result.mounts.filter(mount => mount && typeof mount.path === 'string' && mount.path.startsWith('/'));
+      const next=result.mounts.filter(mount => mount && typeof mount.path === 'string' && mount.path.startsWith('/'));
+      if(wasFresh&&JSON.stringify(next)===JSON.stringify(mounts))return result;
+      mounts=next;
     }
     render();
     return result;
@@ -97,6 +100,7 @@
       mounts = mounts.filter(mount => mount.path !== path);
       if (typeof callbacks.onDisconnected === 'function') callbacks.onDisconnected(path, location);
     }
+    snapshotFresh=false;
     await refresh();
     return result;
   }

@@ -77,3 +77,14 @@ assert.equal(network.statusFor({ mountPath: external.path }).state, 'connected')
 assert.equal((await network.unmount({ mountPath: external.path })).code, 'unsupported');
 assert.equal(unmountCalls, 2);
 console.log('Estado de red: identidades, generaciones y desconexión segura verificados.');
+
+let repaints=0;
+network.configure({render(){repaints++;}});
+context.window.api.netStatus=async()=>({ok:1,mounts:[mount]});
+await network.refresh();
+const initial=repaints;
+await network.refresh();
+assert.equal(repaints,initial,'An unchanged mount snapshot should not rebuild the sidebar');
+context.window.api.netStatus=async()=>({ok:1,mounts:[]});
+await network.refresh();
+assert.equal(repaints,initial+1);

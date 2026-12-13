@@ -269,13 +269,13 @@ async function init(){
     if(state.error)showAppError(state.error);
   });
   wireSearch(); // install the streaming-search IPC listeners once
-  qp=await api.quickPaths();
-  settings=await api.loadCfg('settings',{theme:'dvg'});
+  // Independent reads share the same startup barrier before migration.
+  [qp,settings,bm,sortPrefs,netLoc,memory]=await Promise.all([
+    api.quickPaths(),api.loadCfg('settings',{theme:'dvg'}),
+    api.loadCfg('bookmarks',{favourites:[],bookmarks:[]}),
+    api.loadCfg('sortprefs',{}),api.loadCfg('networks',{locations:[]}),api.memoryLoad()
+  ]);
   await applyPerformance();
-  bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});
-  sortPrefs=await api.loadCfg('sortprefs',{});
-  netLoc=await api.loadCfg('networks',{locations:[]});
-  memory=await api.memoryLoad();
   if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];if(!netLoc.locations)netLoc.locations=[];
   if(!memory.cachedFolders)memory.cachedFolders=[];if(!memory.recentPaths)memory.recentPaths=[];
 
@@ -318,10 +318,8 @@ async function init(){
   }
   renderTabs();renderTB();
   if(settings.previewPane??(resourceInfo?.effective!=='light')){syncPreviewSelection();QuickPreview.open();}
-  await NetworkManagement.refresh();
   api.onTasksChanged(Transfers.invalidate);
-  await Transfers.refresh();
-  await FileTools.init();
+  await Promise.all([NetworkManagement.refresh(),Transfers.refresh(),FileTools.init()]);
   ComputerView.init();
   // Carpetas pedidas al abrir (xdg-open, «Abrir carpeta») y las que lleguen después
   // desde otra llamada, porque solo hay una instancia. Las pendientes al arrancar son
@@ -791,7 +789,7 @@ async function loadDirInto(pane){
     await virtualPage(dir).load(pane);if(!stale()&&pane===focusedPane())updStat();return;
   }
   pane.loading=true;pane.paging=false;
-  if(pane.io)pane.io.disconnect();pane.pending.clear();clearTimeout(pane.flushTmr);
+  if(pane.io)pane.io.disconnect();pane.pending.clear();pane.imgMap=new Map();clearTimeout(pane.flushTmr);
   el.innerHTML='<div class="loading">Cargando…</div>';
   let r;
   try{
@@ -1392,8 +1390,10 @@ function updStat(){
   const n=t.filtered.length;let s=`${n} ${n===1?'elemento':'elementos'}`;if(count){s+=`   ·   ${count} ${count===1?'elemento seleccionado':'elementos seleccionados'}`;const files=selection.filter(e=>!e.isDirectory);if(files.length){const bytes=files.reduce((sum,e)=>sum+(e.size||0),0);s+=`  ${bytes?fmt(bytes):'0 B'}`;}}const space=spaceText(t.path);if(space)s+=`   ·   ${space}`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
+let samplingResources=false;
 setInterval(async()=>{
-  if(document.hidden)return;
+  if(document.hidden||samplingResources)return;
+  samplingResources=true;
   try{
     const [r]=await Promise.all([api.getResourceUsage(),applyPerformance()]);
     const el=document.getElementById('resmon');
@@ -1402,7 +1402,7 @@ setInterval(async()=>{
       const cpuColor=r.loadPct>75?'#e81123':r.loadPct>50?'#f0ad4e':'var(--t3)';
       el.innerHTML=`<span style="color:${ramColor}" title="RAM de la aplicación y WebKit (RSS)">RAM: ${escAttr(r.rssMB)}MB</span><span style="color:${cpuColor}" title="CPU de la aplicación; 100% equivale a un núcleo">CPU: ${escAttr(r.loadPct)}%</span><span style="color:var(--t3)" title="Miniaturas en memoria">En caché: ${escAttr(r.cached)}</span><span style="color:var(--t3)" title="RAM libre del sistema">Libre: ${escAttr(r.freeMB)}MB</span>`;
     }
-  }catch{}
+  }catch{}finally{samplingResources=false;}
 },10000);
 
 // ═══ ACTIONS ═══
