@@ -6,29 +6,46 @@ pkgdesc='Explorador de archivos de DVG OS'
 arch=('x86_64')
 url='https://github.com/DavidGC026/tanatl'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'webkit2gtk-4.1' 'vte3' 'sqlite' 'libarchive')
-makedepends=('rust' 'nodejs>=22' 'npm' 'pkgconf')
+options=('!strip' '!debug')
+depends=('bubblewrap' 'glibc' 'gcc-libs' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'webkit2gtk-4.1' 'vte3' 'sqlite' 'libarchive')
+makedepends=('python>=3.11' 'binutils' 'rust' 'nodejs>=22' 'npm' 'pkgconf')
 optdepends=('gvfs-smb: SMB' 'smbclient: recursos compartidos' 'gvfs-nfs: NFS'
-            'gvfs: SFTP y WebDAV' 'sshfs: montaje SSH' 'openssh: cliente SSH'
+            'gvfs: SFTP y WebDAV' 'sshfs: solo lectura antes de 3.7.7' 'openssh: cliente SSH'
             'fuse3: montajes de usuario' 'libsecret: llavero' 'ffmpeg: multimedia'
             'poppler: vista previa de PDF' 'ark: creación de comprimidos'
             'rclone: nube' 'wl-clipboard: portapapeles de Wayland')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SOURCE_SHA256')
 
+_source_env() {
+    export TANATL_SOURCE_COMMIT='SOURCE_COMMIT'
+    export TANATL_SOURCE_SHA256='SOURCE_TREE'
+    export CARGO_NET_OFFLINE=true
+}
+
+prepare() {
+    cd "$srcdir/$pkgname-$pkgver"
+    npm ci --ignore-scripts
+    cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+    cargo fetch --locked --manifest-path crates/explorer-core/Cargo.toml
+}
+
 build() {
     cd "$srcdir/$pkgname-$pkgver"
-    npm ci
-    npm run build
+    _source_env
+    python -B packaging/production.py build
 }
 
 check() {
     cd "$srcdir/$pkgname-$pkgver"
-    npm test
+    _source_env
+    cargo test --locked --manifest-path crates/explorer-core/Cargo.toml
+    npm run check
     cargo test --locked --manifest-path src-tauri/Cargo.toml
 }
 
 package() {
     cd "$srcdir/$pkgname-$pkgver"
+    _source_env
     bash packaging/stage.sh "$pkgdir"
 }
