@@ -70,3 +70,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml automation_watch
 ```
 
 La CI de `.github/workflows/ci.yml` conserva validación de frontend, formato, Clippy y pruebas por crate. La ejecución manual añade RustSec, smoke de red, smoke general, compilación optimizada y un artefacto de siete días condicionado al éxito. El flujo remoto no se ejecutó.
+
+## Repetición en a66260d
+
+Con los manifiestos de RC1 se repitieron `npm test` (247 pruebas del núcleo en 77,34 s y frontend), las 11 pruebas ordinarias de Tauri en 11,65 s, `node scripts/check-assets.mjs` (26 SVG), los controles de los dos crates, las auditorías, los cuatro casos especiales de bind, PDF, embeddings y WebDAV y la prueba nativa de dos ventanas con reapertura. La variante de 277 comprobaciones con servidores se ejecutó sobre el código de 752608f antes del cambio de versión. El [informe nativo](NATIVE_SMOKE_REPORT.md) detalla los intentos y condiciones de cada serie.
