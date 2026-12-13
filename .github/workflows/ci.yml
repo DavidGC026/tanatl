@@ -31,7 +31,8 @@ jobs:
 
   core:
     name: Núcleo (explorer-core)
-    runs-on: ubuntu-24.04
+    # Mount pinned descriptors using bubblewrap >= 0.10.
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: crates/explorer-core
@@ -54,11 +55,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: bwrap --help | grep -F -- '--bind-fd'
       - run: cargo test --locked --lib sandbox_denies -- --ignored --nocapture
 
   app:
     name: App (Tauri)
-    runs-on: ubuntu-24.04
+    # Mount pinned descriptors using bubblewrap >= 0.10.
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: src-tauri
