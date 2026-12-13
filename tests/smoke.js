@@ -611,6 +611,8 @@
     clsMod();
     await api.saveCfg('networks',{locations:[{type:'smb',host:'fixture',share:'test',user:'fixture',pass:'fixture-only-password'}]},await api.loadCfg('networks',{}));
     check('Native persistence never stores SMB passwords',!(await api.loadCfg('networks',{})).locations[0].pass);
+    // The fixture wrote directly through IPC, bypassing the view's saveLocations.
+    await reloadLocations();
     if(netFixture.port){
       const loc={type:'smb',host:'127.0.0.1',port:netFixture.port,share:'FluentFixture',user:'root',domain:'WORKGROUP',pass:'FluentFixtureOnly-2026'};
       showNetDlg(loc);
