@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn archive_entry_symlink(e: Handle) -> *const c_char;
     fn archive_entry_filetype(e: Handle) -> u32;
     fn archive_entry_size(e: Handle) -> i64;
+    fn archive_entry_size_is_set(e: Handle) -> c_int;
     fn archive_read_data(a: Handle, buffer: *mut c_void, size: usize) -> isize;
     fn archive_read_free(a: Handle) -> c_int;
 }
@@ -49,6 +50,9 @@ pub(super) struct Budget<'a> {
     cancel: &'a AtomicBool,
     deadline: Instant,
     entries: usize,
+    nodes: usize,
+    #[cfg(test)]
+    after_write: Option<fn(&mut Budget) -> io::Result<()>>,
     bytes: u64,
 }
 impl<'a> Budget<'a> {
@@ -57,6 +61,9 @@ impl<'a> Budget<'a> {
             cancel,
             deadline: Instant::now() + Duration::from_secs(600),
             entries: 50_000,
+            nodes: 50_000,
+            #[cfg(test)]
+            after_write: None,
             bytes: 8 << 30,
         }
     }
@@ -81,7 +88,7 @@ impl<'a> Budget<'a> {
     }
 }
 
-fn output(root: &File, path: &Path, dir: bool) -> io::Result<Option<File>> {
+fn output(root: &File, path: &Path, dir: bool, budget: &mut Budget) -> io::Result<Option<File>> {
     let invalid = || io::Error::other("Ruta no válida en el archivo comprimido");
     if path.as_os_str().is_empty()
         || path.as_os_str().len() > 4096
@@ -98,7 +105,10 @@ fn output(root: &File, path: &Path, dir: bool) -> io::Result<Option<File>> {
             Component::Normal(n) => n,
             _ => return Err(invalid()),
         };
+        budget.check()?;
+        let charge = || io::Error::other("Demasiados elementos al extraer");
         if components.peek().is_none() && !dir {
+            budget.nodes = budget.nodes.checked_sub(1).ok_or_else(charge)?;
             return Ok(Some(
                 openat(
                     &parent,
@@ -109,9 +119,12 @@ fn output(root: &File, path: &Path, dir: bool) -> io::Result<Option<File>> {
                 .into(),
             ));
         }
-        match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => (),
-            Err(e) => return Err(e.into()),
+        if budget.nodes > 0 {
+            match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+                Ok(()) => budget.nodes -= 1,
+                Err(rustix::io::Errno::EXIST) => (),
+                Err(e) => return Err(e.into()),
+            }
         }
         parent = openat(
             &parent,
@@ -133,6 +146,16 @@ pub(super) fn unpack(path: &Path, root: &File, budget: &mut Budget) -> io::Resul
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
         .open(path)?;
+    if ISOLATE.load(Ordering::Acquire) {
+        return worker::launch(source, root, budget);
+    }
+    stream(source, root, budget)
+}
+static ISOLATE: AtomicBool = AtomicBool::new(false);
+mod worker;
+pub use worker::archive_worker;
+
+fn stream(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
     if !source.metadata()?.is_file() {
         return Err(io::Error::other("Selecciona un archivo regular"));
     }
@@ -184,19 +207,19 @@ pub(super) fn unpack(path: &Path, root: &File, budget: &mut Budget) -> io::Resul
             (
                 OsStr::from_bytes(CStr::from_ptr(raw).to_bytes()).to_owned(),
                 kind == 0o040000,
-                archive_entry_size(entry),
+                (archive_entry_size_is_set(entry) != 0).then(|| archive_entry_size(entry)),
             )
         };
         budget.entries = budget
             .entries
             .checked_sub(1)
             .ok_or_else(|| io::Error::other("Demasiadas entradas"))?;
-        let size = u64::try_from(size).map_err(|_| corrupt())?;
-        budget.space(root, size)?;
-        if is_dir && size != 0 {
+        let size = size.map(u64::try_from).transpose().map_err(|_| corrupt())?;
+        budget.space(root, size.unwrap_or_default())?;
+        if is_dir && size.unwrap_or_default() != 0 {
             return Err(corrupt());
         }
-        let Some(mut out) = output(root, Path::new(&name), is_dir)? else {
+        let Some(mut out) = output(root, Path::new(&name), is_dir, budget)? else {
             continue;
         };
         let mut written = 0;
@@ -208,16 +231,26 @@ pub(super) fn unpack(path: &Path, root: &File, budget: &mut Budget) -> io::Resul
             if n == 0 {
                 break;
             }
+            budget.check()?;
             let chunk = buffer.get(..n as usize).ok_or_else(corrupt)?;
             budget.space(root, n as u64)?;
             budget.bytes -= n as u64;
             written += n as u64;
+            if size.is_some_and(|n| written > n) {
+                return Err(corrupt());
+            }
             out.write_all(chunk)?;
+            #[cfg(test)]
+            if let Some(f) = budget.after_write {
+                f(budget)?;
+            }
         }
-        if size != 0 && size != written {
+        if size.is_some_and(|n| n != written) {
             return Err(corrupt());
         }
         out.sync_all()?;
+        budget.check()?;
+        budget.space(root, 0)?;
     }
     budget.check()
 }
@@ -225,6 +258,53 @@ pub(super) fn unpack(path: &Path, root: &File, budget: &mut Budget) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streaming_limits_and_faults_never_publish_a_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("test.zip");
+        let original = tmp.path().join("data");
+        std::fs::write(&original, "original").unwrap();
+        super::super::tests::write_zip(&source, &[("data", &"x".repeat(400_000))]);
+        for case in 0..4 {
+            let cancel = AtomicBool::new(false);
+            let mut budget = Budget::new(&cancel);
+            budget.after_write = Some(match case {
+                0 => |b| {
+                    b.bytes = 0;
+                    Ok(())
+                },
+                1 => |b| {
+                    b.cancel.store(true, Ordering::Release);
+                    Ok(())
+                },
+                2 => |b| {
+                    b.deadline = Instant::now();
+                    Ok(())
+                },
+                _ => |_| Err(io::Error::from_raw_os_error(28)),
+            });
+            assert!(super::super::extract_one(&source, &mut budget).is_err());
+            assert!(budget.bytes < 8 << 30);
+            assert_eq!(std::fs::read(&original).unwrap(), b"original");
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+        }
+    }
+    #[test]
+    fn implicit_directories_and_depth_are_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("test.zip");
+        for (path, nodes) in [
+            ("a/b/data".to_string(), 2),
+            ("a/".repeat(64) + "data", 50000),
+        ] {
+            super::super::tests::write_zip(&source, &[(&path, "1")]);
+            let cancel = AtomicBool::new(false);
+            let mut budget = Budget::new(&cancel);
+            budget.nodes = nodes;
+            assert!(super::super::extract_one(&source, &mut budget).is_err());
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
+    }
     #[test]
     fn limits_and_cancellation_stop_before_publication() {
         let tmp = tempfile::tempdir().unwrap();

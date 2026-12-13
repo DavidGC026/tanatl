@@ -623,6 +623,7 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
 }
 
 fn main() {
+    explorer_core::archive_worker();
     // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
     // ventana con su lanzador sin importar cómo se haya llamado el binario.
     gtk::glib::set_prgname(Some("com.dvguzman.tanatl"));

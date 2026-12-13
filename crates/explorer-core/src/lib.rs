@@ -1,6 +1,7 @@
 //! Blocking, framework independent backend for Tanatl (formerly Fluent Explorer).
 //! Call from a worker thread; filesystem and desktop processes may block.
 mod actions;
+pub use actions::archive_worker;
 pub mod analysis;
 pub mod automation;
 mod clipboard;

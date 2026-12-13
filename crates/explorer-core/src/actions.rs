@@ -1,10 +1,12 @@
 //! Explicit file actions: batch rename, trash management and archives (Ark, or a built-in extractor without it).
 mod extract;
+mod staging;
 use crate::{
     files::{duplicate_name, operations},
     history::{self, History},
     string_arg,
 };
+pub use extract::archive_worker;
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 use std::{
@@ -317,43 +319,36 @@ fn extract_here(file: &Path) -> Result<PathBuf, String> {
 }
 
 fn extract_one(file: &Path, budget: &mut extract::Budget) -> Result<PathBuf, String> {
-    use std::os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, PermissionsExt},
-    };
+    use std::os::fd::AsRawFd;
     let parent = file.parent().ok_or("Ruta inválida")?;
     let name = file.file_name().ok_or("Ruta inválida")?;
     let directory = fs::File::open(parent).map_err(|e| e.to_string())?;
     let base = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
-    let work = tempfile::Builder::new()
-        .prefix(".tanatl-extraer-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(&base)
-        .map_err(|e| e.to_string())?;
-    let payload = work.path().join("contenido");
-    fs::create_dir(&payload).map_err(|e| e.to_string())?;
-    let root = fs::File::open(&payload).map_err(|e| e.to_string())?;
-    extract::unpack(file, &root, budget).map_err(|e| e.to_string())?;
-    root.sync_all().map_err(|e| e.to_string())?;
-    let meta = fs::symlink_metadata(&payload).map_err(|e| e.to_string())?;
-    let expected = root.metadata().map_err(|e| e.to_string())?;
-    if (meta.dev(), meta.ino()) != (expected.dev(), expected.ino()) {
+    let mut stage = staging::Stage::new(&base).map_err(|e| e.to_string())?;
+    let payload = &stage.payload;
+    extract::unpack(file, &stage.root, budget).map_err(|e| e.to_string())?;
+    stage.root.sync_all().map_err(|e| e.to_string())?;
+    if !stage.intact() {
         return Err("El temporal cambió durante la extracción".into());
     }
-    let entries = fs::read_dir(&payload)
+    let entries = fs::read_dir(payload)
         .and_then(|list| list.take(2).collect::<Result<Vec<_>, _>>())
         .map_err(|e| e.to_string())?;
     budget.check().map_err(|e| e.to_string())?;
     let result = match entries.as_slice() {
         [] => return Err("El archivo está vacío".into()),
+        [only] if only.file_type().map_err(|e| e.to_string())?.is_symlink() => {
+            return Err("Cambió el contenido del temporal".into())
+        }
         [only] => place(
             &only.path(),
             &base,
             &only.file_name(),
             only.file_type().map_err(|e| e.to_string())?.is_dir(),
         )?,
-        _ => place(&payload, &base, &archive_stem(name), true)?,
+        _ => place(payload, &base, &archive_stem(name), true)?,
     };
+    stage.published = true;
     let target = parent.join(result.file_name().ok_or("Destino inválido")?);
     directory.sync_all().map_err(|e| {
         format!(
