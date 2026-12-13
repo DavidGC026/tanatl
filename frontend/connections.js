@@ -31,7 +31,7 @@ function edit(ctx,root,initial={},id){
   if(id){for(const n of [protocol,host,port,user,remote])n.disabled=true;}
   ctx.action('Guardar perfil',async()=>{
     if(![name,host,port,remote,limit].every(n=>n.reportValidity()))return;
-    await desktop(root,'connectionSave',{name:name.value,protocol:protocol.value,host:host.value,port:port.valueAsNumber,
+    await desktop(root,'connectionSave',{existingId:id,name:name.value,protocol:protocol.value,host:host.value,port:port.valueAsNumber,
       user:protocol.value==='nfs'?'':user.value,remotePath:remote.value,tags:tags(labels.value),favorite:fav.checked,
       reconnect:retry.checked,limitKib:limit.valueAsNumber,tailnet:initial.tailnet||null});
     await show(ctx,root);
@@ -39,7 +39,7 @@ function edit(ctx,root,initial={},id){
   ctx.action('Volver a Conexiones',()=>show(ctx,root));
 }
 async function details(ctx,root,server,peer){
-  ctx.screen(server.name);
+  ctx.screen(server.name);ctx.refreshConnections(()=>show(ctx,root));
   const labels=field(ctx.body,'Etiquetas separadas por comas',(server.tags||[]).join(', '));
   const fav=field(ctx.body,'Favorito',server.favorite,'checkbox');
   ctx.status(server.type.toUpperCase()+' · '+server.host+' · '+server.port);
@@ -49,6 +49,7 @@ async function details(ctx,root,server,peer){
   ctx.action('Guardar preferencias',async()=>{
     checked(await api.netServerDetails(server.id,{tags:tags(labels.value),favorite:fav.checked,tailnet:bind?.checked?linked:null}));await show(ctx,root);
   });
+  ctx.action('Eliminar conexión guardada',async()=>{if(await NetworkView.removeServer(server))await show(ctx,root);});
   ctx.action('Abrir acceso guardado',()=>showServerDialog(server));
   ctx.action('Volver a Conexiones',()=>show(ctx,root));
 }
@@ -81,7 +82,7 @@ async function tailnet(ctx,root,servers,systems){
   }
 }
 export async function show(ctx,root){
-  ctx.screen('Administrador de conexiones');const active=ctx.current();
+  ctx.screen('Administrador de conexiones');ctx.refreshConnections(()=>show(ctx,root));const active=ctx.current();
   const [servers,system,mounts,queue]=await Promise.all([api.netServers(),desktop(root,'connectionList'),api.netStatus(),api.transferList()]);
   if(!active())return;checked(servers);checked(queue);
   const entries=servers.servers.slice().sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name));
@@ -96,7 +97,8 @@ export async function show(ctx,root){
     const line=section(ctx,(s.favorite?'★ ':'')+s.name+' · '+s.type.toUpperCase());
     line.append(el('p',[s.host,s.port,(s.tags||[]).join(', ')].filter(Boolean).join(' · ')),
       el('p',s.wallet?'Autenticación mediante llavero':s.identity?'Llave SSH seleccionada':'Autenticación de la sesión'),
-      button('Abrir equipo',()=>showServerDialog(s)),button('Preferencias del acceso',()=>details(ctx,root,s)));
+      button('Abrir equipo',()=>showServerDialog(s)),button('Preferencias del acceso',()=>details(ctx,root,s)),
+      button('Eliminar conexión guardada',async()=>{if(await NetworkView.removeServer(s))await show(ctx,root);}));
   }
   for(const {id,profile:p,mountPath} of system.profiles){
     const line=section(ctx,(p.favorite?'★ ':'')+p.name+' · '+(p.protocol==='davs'?'WebDAV con TLS':p.protocol.toUpperCase()));
@@ -104,8 +106,8 @@ export async function show(ctx,root){
     const connected=mounts.ok&&mountPath&&mounts.mounts.some(m=>m.type===p.protocol&&String(m.host||'').toLowerCase()===p.host.toLowerCase()&&Number(m.port)===p.port&&(!p.user||m.user===p.user)&&(m.path===mountPath||mountPath.startsWith(m.path+'/')));
     line.append(el('p',connected?'Montada · '+mountPath:mounts.ok?'Sin montaje activo':'Estado de montaje pendiente'));
     line.append(button('Conectar y abrir',async()=>{const r=await ctx.startTask(n=>api.analyzeFiles(n,'connectionMount',root,{id}));if(active()&&r?.path)await ctx.openFolder(r.path);}),
-      button('Editar perfil',()=>edit(ctx,root,p,id)),button('Quitar perfil',async()=>{
-        if(!await uiConfirm('¿Quitar el perfil '+p.name+'?',{title:'Quitar perfil'}))return;
+      button('Editar perfil',()=>edit(ctx,root,p,id)),button('Eliminar conexión guardada',async()=>{
+        if(!await uiConfirm('¿Quitar el perfil '+p.name+'? El montaje seguirá disponible.',{title:'Eliminar conexión guardada'}))return;
         await desktop(root,'connectionRemove',{id});await show(ctx,root);
       }));
   }

@@ -895,3 +895,34 @@ assert.equal(modalDocument.body.children.length,0);
   assert.equal(removed,1,'The notice closes once the pointer leaves');
 }
 console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethods.length} methods), safe filenames/dialogs, bounded caches, lazy gallery, decoder failures/recovery/cancellation, session ordering, thumbnail cancellation, move routing, partial trash/cut/permanent-delete failures, network password exclusion, discovery/server/port selection, SMB/SSH folder browsing, key authentication, explicit fingerprint trust and stale-request cancellation.`);
+
+// A live mount must never create a saved profile. Exercise the actual dialog handlers.
+{
+  const live={type:'smb',host:'offline.invalid',path:'/mnt/fixture',name:'Fotos'};
+  document.querySelectorAll=()=>[];
+  let writes=0,removals=0;
+  api.netListMounted=async()=>[live];
+  api.netStatus=async()=>({ok:1,mounts:[live]});
+  api.saveCfg=async()=>{writes++;return {ok:1};};
+  vm.runInContext('netLoc={locations:[]};panes=[];tabs=[];renderTB=()=>{};hideCtx=()=>{};networkTask=fn=>fn(()=>true);netMsg=()=>{}',context);
+  await context.showMounted();
+  assert.equal(writes,0);
+  assert.equal(vm.runInContext('netLoc.locations.length',context),0);
+  api.netServerRemove=async()=>{removals++;return {ok:1};};
+  api.netServers=async()=>({ok:1,servers:[]});
+  api.loadCfg=async()=>({locations:[]});
+  context.uiConfirm=async()=>false;
+  context.fixtureServer={id:'fixture',name:'Fotos'};
+  const remove=()=>vm.runInContext('NetworkView.removeServer(fixtureServer)',context);
+  assert.equal(await remove(),false);
+  assert.equal(removals,0);
+  context.uiConfirm=async()=>true;
+  vm.runInContext("tabs=[{path:'tanatl:red/fixture',hist:['tanatl:red/fixture'],hi:0},{path:'/mnt/fixture',networkMounts:{'/mnt/fixture':{id:'fixture'}}}]",context);
+  assert.equal(await remove(),true);
+  assert.equal(removals,1);
+  assert.equal(vm.runInContext('tabs[0].path',context),'tanatl:red');
+  assert.equal(vm.runInContext('tabs[1].path',context),live.path);
+  assert.equal(vm.runInContext('Object.keys(tabs[1].networkMounts).length',context),0);
+  await context.reloadSharedConfig({key:'network-servers'});
+  assert.equal(writes,0);
+}

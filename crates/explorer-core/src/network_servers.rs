@@ -178,10 +178,7 @@ fn read(core: &ExplorerCore) -> Result<Vec<Server>, String> {
         })
         .collect()
 }
-fn update(
-    core: &ExplorerCore,
-    edit: impl FnOnce(&mut Vec<Server>) -> Result<(), String>,
-) -> Result<(), String> {
+pub(crate) fn registry_lock(core: &ExplorerCore) -> Result<fs::File, String> {
     let lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -191,6 +188,13 @@ fn update(
         .open(core.config_dir.join("network-servers.lock"))
         .map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
+    Ok(lock)
+}
+
+fn update(
+    core: &ExplorerCore,
+    edit: impl FnOnce(&mut Vec<Server>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut servers = read(core)?;
     edit(&mut servers)?;
     storage::save(&core.config_dir, CONFIG, &json!(servers))?;
@@ -220,6 +224,79 @@ fn configure_login(core: &ExplorerCore, enabled: bool) -> Result<(), String> {
     }
     Ok(())
 }
+// Legacy links are per share. Match the entire account, never just a path or host.
+fn belongs_to(loc: &Value, server: &Server) -> bool {
+    let field = |key: &str| loc[key].as_str().unwrap_or("");
+    let domain = |d: &str| {
+        if d.is_empty() {
+            "WORKGROUP".to_owned()
+        } else {
+            d.to_owned()
+        }
+    };
+    let ssh = server.kind == "sshfs";
+    loc["type"].as_str().unwrap_or("smb") == server.kind
+        && field("host")
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(server.host.trim_end_matches('.'))
+        && loc["port"].as_u64().unwrap_or(if ssh { 22 } else { 445 }) == u64::from(server.port)
+        && field("user") == server.user
+        && (ssh || domain(field("domain")).eq_ignore_ascii_case(&domain(&server.domain)))
+}
+
+fn remove_server(
+    core: &ExplorerCore,
+    server: &Server,
+    clear: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, String> {
+    let mut servers = read(core)?;
+    servers.retain(|p| p.id != server.id);
+    let old = storage::load(&core.config_dir, "networks", json!({"locations":[]}))?;
+    let mut next = old.clone();
+    next["locations"]
+        .as_array_mut()
+        .ok_or("Lista de accesos no válida")?
+        .retain(|l| !belongs_to(l, server));
+    if next != old {
+        storage::save(&core.config_dir, "networks", &next)?;
+    }
+    if let Err(error) = storage::save(&core.config_dir, CONFIG, &json!(servers)) {
+        // A directory sync error can be reported after publication.
+        if next != old && get(core, &server.id).is_ok() {
+            storage::save(&core.config_dir, "networks", &old).map_err(|_| {
+                format!("{error}. No se pudieron restaurar los accesos anteriores.")
+            })?;
+        }
+        return Err(error);
+    }
+    core.servers.passwords.lock().unwrap().remove(&server.id);
+    let mut warnings = Vec::new();
+    if configure_login(core, servers.iter().any(|s| s.policy == "login")).is_err() {
+        warnings.push(
+            "No se pudo actualizar el inicio automático. El perfil eliminado ya no se conectará."
+                .to_owned(),
+        );
+    }
+    if server.wallet && clear().is_err() {
+        warnings.push(format!("Perfil eliminado. No se pudo confirmar el borrado de la contraseña. Desbloquea el llavero y revisa la entrada de Tanatl con identificador {} en el gestor de contraseñas.",server.id));
+    }
+    Ok(json!({"ok":1,"warnings":warnings}))
+}
+
+fn clear_wallet(s: &Server) -> Result<(), String> {
+    let result = crate::local_command::run(
+        Command::new("secret-tool").args(["clear", "application", APP, "server", &s.id]),
+        Duration::from_secs(15),
+        4096,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    if result.is_ok_and(|out| out.status.success()) {
+        Ok(())
+    } else {
+        Err("No se pudo confirmar el borrado. Revisa el llavero y vuelve a intentarlo.".into())
+    }
+}
+
 fn wallet(action: &str, s: &Server, password: Option<&str>) -> Result<String, String> {
     let mut cmd = Command::new("secret-tool");
     cmd.arg(action);
@@ -295,6 +372,10 @@ fn open(
     } else if s.kind == "smb" && !s.user.is_empty() {
         return Ok(json!({"ok":0,"code":"auth","error":"Introduce la contraseña de este equipo."}));
     }
+    let current = get(core, &s.id)?;
+    if quiet && current.policy != "login" {
+        return Err("Se desactivó el inicio automático.".into());
+    }
     if s.kind == "sshfs" {
         loc["share"] = json!("/");
         return sshfs::call(core, "netMount", &[loc]).unwrap();
@@ -333,6 +414,7 @@ pub(crate) fn call(
             | "netFolderOpen"
             | "netServerPolicy"
             | "netServerForget"
+            | "netRecentRemove"
             | "netServerRemove"
     ) {
         return None;
@@ -341,8 +423,21 @@ pub(crate) fn call(
         if method == "netServers" {
             return Ok(json!({"ok":1,"servers":read(core)?}));
         }
+        // Never hold the registry lock during a remote mount.
+        let _guard = if matches!(method, "netServerOpen" | "netFolderOpen") {
+            None
+        } else {
+            Some(registry_lock(core)?)
+        };
         if method == "netServerSave" {
             let v = args.first().ok_or("Falta el servidor.")?;
+            if let Some(expected) = args.get(2).filter(|v| !v.is_null()) {
+                if storage::load(&core.config_dir, "networks", json!({"locations":[]}))?
+                    != *expected
+                {
+                    return Err("Cambió el acceso heredado durante la conexión.".into());
+                }
+            }
             let mut s = profile(v)?;
             let peer = crate::connections::node_id(&v["tailnet"])?;
             s.tailnet = peer.clone();
@@ -360,6 +455,11 @@ pub(crate) fn call(
                 return Err("Guarda la contraseña en el llavero o usa una llave SSH para iniciar automáticamente.".into());
             }
             let old = read(core)?.into_iter().find(|p| p.id == s.id);
+            if let Some(expected) = args.get(1).and_then(Value::as_str) {
+                if expected != s.id || old.is_none() {
+                    return Err("El equipo se eliminó o cambió durante la conexión.".into());
+                }
+            }
             if s.wallet && !pass.is_empty() {
                 wallet("store", &s, Some(pass))?;
             }
@@ -367,7 +467,7 @@ pub(crate) fn call(
                 return Err("Introduce la contraseña que quieres recordar.".into());
             }
             if !s.wallet && old.as_ref().is_some_and(|p| p.wallet) {
-                wallet("clear", &s, None)?;
+                clear_wallet(&s)?;
             }
             update(core, |all| {
                 if let Some(existing) = all.iter_mut().find(|p| p.id == s.id) {
@@ -458,6 +558,7 @@ pub(crate) fn call(
             let result = open(core, &s, share, false)?;
             if let Some(share) = share.filter(|_| result["ok"] == 1 && s.kind == "smb") {
                 if !s.recent.iter().any(|n| n == share) {
+                    let _guard = registry_lock(core)?;
                     update(core, |all| {
                         if let Some(p) = all.iter_mut().find(|p| p.id == id) {
                             if !p.recent.iter().any(|n| n == share) {
@@ -473,17 +574,21 @@ pub(crate) fn call(
             }
             return Ok(result);
         }
-        if method == "netServerForget" || method == "netServerRemove" {
+        if method == "netServerRemove" {
+            return remove_server(core, &s, || clear_wallet(&s));
+        }
+        if method == "netServerForget" {
             if s.wallet {
-                wallet("clear", &s, None)?;
+                clear_wallet(&s)?;
             }
             core.servers.passwords.lock().unwrap().remove(id);
         }
         update(core, |all| {
-            if method == "netServerRemove" {
-                all.retain(|p| p.id != id);
-            } else if let Some(p) = all.iter_mut().find(|p| p.id == id) {
-                if method == "netServerPolicy" {
+            if let Some(p) = all.iter_mut().find(|p| p.id == id) {
+                if method == "netRecentRemove" {
+                    let share = crate::string_arg(args, 1)?;
+                    p.recent.retain(|name| name != share);
+                } else if method == "netServerPolicy" {
                     let next = policy(crate::string_arg(args, 1)?)?;
                     let password_only = p.kind == "smb" && !p.user.is_empty()
                         || core.servers.passwords.lock().unwrap().contains_key(id);
@@ -636,6 +741,81 @@ pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_survives_restart_and_stale_reconnect_without_touching_other_accounts() {
+        for protocol in ["smb", "sshfs"] {
+            let temp = tempfile::tempdir().unwrap();
+            let app = || {
+                ExplorerCore::with_dirs(
+                    temp.path().join("home"),
+                    temp.path().join("cfg"),
+                    temp.path().join("cache"),
+                )
+                .unwrap()
+            };
+            let core = app();
+            let spec =
+                json!({"type":protocol,"host":"offline.invalid","user":"ana","pass":"fixture"});
+            let id = core.call("netServerSave", json!([spec])).unwrap()["server"]["id"].clone();
+            let other = json!({"type":protocol,"host":"offline.invalid","user":"liz"});
+            core.call("netServerSave", json!([other])).unwrap();
+            let legacy = json!({"locations":[spec,spec,other,{"host":"offline.invalid","user":"ana","domain":"OTRO","type":"smb"},{"host":"offline.invalid","user":"ana","port":2222,"type":protocol}]});
+            core.call("saveCfg", json!(["networks", legacy])).unwrap();
+            let before = core.call("loadCfg", json!(["networks"])).unwrap();
+            let mut rows = read(&core).unwrap();
+            rows[0].recent.push("docs".into());
+            storage::save(&core.config_dir, CONFIG, &json!(rows)).unwrap();
+            core.call("netRecentRemove", json!([id, "docs"])).unwrap();
+            assert!(read(&core).unwrap()[0].recent.is_empty());
+            core.call("netServerForget", json!([id])).unwrap();
+            assert_eq!(read(&core).unwrap().len(), 2);
+            assert!(core.servers.passwords.lock().unwrap().is_empty());
+            core.call("netServerRemove", json!([id])).unwrap();
+            assert!(core.call("netServerSave", json!([spec, id])).is_err());
+            assert!(core
+                .call("netServerSave", json!([spec, null, before]))
+                .is_err());
+            assert!(core
+                .call("saveCfg", json!(["networks", legacy, before]))
+                .is_err());
+            drop(core);
+            let reopened = app();
+            assert_eq!(read(&reopened).unwrap().len(), 1);
+            assert_eq!(read(&reopened).unwrap()[0].user, "liz");
+            assert_eq!(
+                reopened.call("loadCfg", json!(["networks"])).unwrap()["locations"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn failed_wallet_clear_warns_after_commit_and_failed_storage_keeps_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = ExplorerCore::with_dirs(
+            tmp.path().join("home"),
+            tmp.path().join("cfg"),
+            tmp.path().join("cache"),
+        )
+        .unwrap();
+        let s = profile(&json!({"type":"smb","host":"nas.invalid","wallet":true,"policy":"login"}))
+            .unwrap();
+        storage::save(&core.config_dir, CONFIG, &json!([s, s])).unwrap();
+        let path = core.config_dir.join("networks.json");
+        fs::write(&path, b"{").unwrap();
+        assert!(remove_server(&core, &s, || panic!("must not clear")).is_err());
+        assert_eq!(read(&core).unwrap().len(), 2);
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        fs::remove_file(&path).unwrap();
+        let result = remove_server(&core, &s, || Err("locked".into())).unwrap();
+        assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+        assert!(read(&core).unwrap().is_empty());
+        login(&core).unwrap();
+    }
 
     #[test]
     fn folder_pins_survive_reopening_and_profile_edits() {

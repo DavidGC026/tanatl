@@ -24,7 +24,18 @@ const NetworkView=(()=>{
   function redraw(){for(const pane of panes){if(isPage(tabOfPane(pane)?.path))paint(pane);}if(ct())renderSB();}
   async function reload(){
     const gen=++reloadVersion,r=checked(await api.netServers());if(gen!==reloadVersion)return;servers=r.servers;
-    for(const id of listings.keys())if(!servers.some(s=>s.id===id))listings.delete(id);
+    const ids=new Set(servers.map(s=>s.id));
+    for(const id of listings.keys())if(!ids.has(id))listings.delete(id);
+    for(const t of tabs){
+      for(const [path,origin] of Object.entries(t.networkMounts||{}))if(!ids.has(origin.id))delete t.networkMounts[path];
+      if(isPage(t.path)&&t.path!==root&&!serverAt(t.path)){
+        t.networkTicket=(t.networkTicket||0)+1;t.networkBusy='';t.networkSelected='';
+        t.path=root;t.networkSection='Equipos';
+        if(t.hist)t.hist[t.hi]=root;
+      }
+    }
+    if(serverDialog?.saved&&!ids.has(serverDialog.saved.id))clsMod();
+    renderTB();
     redraw();
   }
   function mountOrigin(t){
@@ -153,8 +164,30 @@ const NetworkView=(()=>{
     document.getElementById('nPass')?.focus();
   }
 
+  const removeLabel='Eliminar conexión guardada';
+  async function removeServer(s){
+    const message='Se eliminarán el perfil «'+s.name+'», sus accesos, favoritos y el inicio automático. Los montajes seguirán disponibles. Para desmontarlos, usa Desconectar.';
+    if(!await uiConfirm(message,{title:removeLabel,acceptLabel:'Eliminar'}))return false;
+    const result=checked(await api.netServerRemove(s.id));
+    await Promise.all([reload(),reloadLocations()]);
+    if(result.warnings?.length)await uiAlert(result.warnings.join('\n'));
+    return true;
+  }
+  function serverMenu(element,s){
+    element.oncontextmenu=ev=>{
+      ev.preventDefault();ev.stopPropagation();
+      const menu=document.getElementById('ctx');
+      const remove=button(removeLabel,()=>{hideCtx();return removeServer(s);},'ci');
+      remove.setAttribute('role','menuitem');
+      menu.replaceChildren(remove);placeCtx(menu,ev);remove.focus();
+    };
+  }
   function appendSidebar(box){
-    for(const s of servers){const b=button('',()=>enter(focusedPane(),s),'si nr-shortcut');b.classList.toggle('a',ct()?.path===route(s.id));b.append(icon('server'),node('span','',s.name));box.append(b);}
+    for(const s of servers){const b=button('',()=>enter(focusedPane(),s),'si nr-shortcut');b.classList.toggle('a',ct()?.path===route(s.id));b.append(icon('server'),node('span','',s.name));
+      serverMenu(b,s);
+      const row=node('div','sb-row'),remove=button('×',()=>removeServer(s),'sb-add');
+      remove.title=removeLabel;remove.setAttribute('aria-label',removeLabel+' de '+s.name);
+      row.append(b,remove);box.append(row);}
   }
   async function keysReload(){keys=checked(await api.netKeys()).keys;}
   async function section(pane,page){
@@ -178,7 +211,7 @@ const NetworkView=(()=>{
   function rememberResult(s,r){listings.set(s.id,{shares:r.shares||[],path:r.mountPath||'',error:null});}
   async function connect(pane,s,share){
     const t=tabOfPane(pane),path=t.path, ticket=t.networkTicket=(t.networkTicket||0)+1;
-    const active=()=>panes.includes(pane)&&tabOfPane(pane)===t&&t.path===path&&t.networkTicket===ticket;
+    const active=()=>panes.includes(pane)&&tabOfPane(pane)===t&&t.path===path&&t.networkTicket===ticket&&servers.some(server=>server.id===s.id);
     t.networkBusy=share?'Abriendo '+share+'…':'Conectando con '+s.name+'…';paint(pane);
     try{
       const r=await api.netServerOpen(s.id,share||null);
@@ -228,7 +261,7 @@ const NetworkView=(()=>{
     const more=node('details','nr-manage');more.append(node('summary','','Gestionar acceso'),button('Editar acceso',()=>showServerDialog(s)));d.append(more);
     if(s.type==='sshfs')addDisconnect(more,{...s,share:'/'});
     if(s.wallet)more.append(button('Olvidar contraseña',async()=>{if(await uiConfirm('¿Quitar del llavero la contraseña de '+s.name+'?')){checked(await api.netServerForget(s.id));listings.delete(s.id);await reload();}}));
-    more.append(button('Quitar equipo',async()=>{if(await uiConfirm('¿Quitar el acceso guardado a '+s.name+'? Los montajes abiertos siguen disponibles.')){checked(await api.netServerRemove(s.id));await reload();if(at)await navPane(panes.indexOf(pane),root);}}));
+    d.append(button(removeLabel,()=>removeServer(s)));
   }
   function card(grid,t,pane,key,name,caption,symbol,open,loc){
 
@@ -245,6 +278,7 @@ const NetworkView=(()=>{
       };
       badge.refreshState();b.append(badge);
     }
+    const server=servers.find(s=>s.id===key);if(server)serverMenu(b,server);
     b.onclick=()=>{t.networkSelected=key;for(const c of grid.querySelectorAll('.nr-card')){c.classList.toggle('chosen',c===b);c.setAttribute('aria-pressed',String(c===b));}paintDetail(pane);};
     b.ondblclick=()=>open().catch(showAppError);b.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();open().catch(showAppError);}};grid.append(b);
   }
@@ -276,6 +310,10 @@ const NetworkView=(()=>{
         const pin={share:item.loc.share,parts:[]},enabled=pinned(owner,pin);
         d.append(button(enabled?'Desanclar de Favoritos':'Anclar a Favoritos',()=>setPin(owner,pin,!enabled)));
       }
+      if(owner&&!s)d.append(button('Quitar acceso reciente',async()=>{
+        checked(await api.netRecentRemove(owner.id,item.loc.share));await reload();
+      }));
+      if(!owner&&item.loc)d.append(button(removeLabel,()=>rmNet(netLoc.locations.indexOf(item.loc))));
       if(item.loc)addDisconnect(d,item.loc);return;
     }
     if(s){serverDetails(box,pane,s);return;}
@@ -317,7 +355,7 @@ const NetworkView=(()=>{
     if(t.networkNotice){const m=node('p','nr-message',t.networkNotice);m.setAttribute('role','alert');main.append(m);const failed=servers.find(server=>server.id===t.networkRetry);if(failed)main.append(button('Revisar acceso',()=>showServerDialog(failed)));}
     if(home&&(!t.networkSection||t.networkSection==='Carpetas')){
       main.append(node('h2','nr-subtitle','Equipos guardados'));
-      for(const server of servers){const b=button('',()=>enter(pane,server),'nr-row');b.append(icon('server'),node('strong','',server.name),node('small','',server.type.toUpperCase()),node('span','nr-chevron','›'));main.append(b);}
+      for(const server of servers){const b=button('',()=>enter(pane,server),'nr-row');b.append(icon('server'),node('strong','',server.name),node('small','',server.type.toUpperCase()),node('span','nr-chevron','›'));serverMenu(b,server);main.append(b);}
       if(!servers.length)main.append(button('Añadir mi primer equipo',()=>showServerDialog()));
     }
     paintDetail(pane);
@@ -325,13 +363,13 @@ const NetworkView=(()=>{
   function refreshBadges(){
     for(const badge of document.querySelectorAll('.nr-card .nr-state'))badge.refreshState();
   }
-  return {root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
+  return {redraw,removeServer,root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
 })();
 
 async function showServerDialog(saved=null,onConnected=null,legacy=null,seed=null){
   const pane=focusedPane(),tab=tabOfPane(pane);
   showNetDlg(saved||legacy||seed);
-  const context=serverDialog={saved,pane,tab,origin:tab.path,onConnected,legacy,seed};
+  const context=serverDialog={locations:netLoc,saved,pane,tab,origin:tab.path,onConnected,legacy,seed};
   document.getElementById('network-title').lastChild.textContent=saved?' Editar acceso al equipo':' Conectar un equipo';
   document.querySelector('.network-modal > p').textContent=legacy
     ?'Conecta la carpeta «'+(legacy.share||legacy.name)+'». Puedes guardar su contraseña en el llavero.'
@@ -378,7 +416,7 @@ function connectServerDialog(){
       if(!result?.ok)return showNetFail(result);
       if(loc.wallet&&loc.pass)netMsg('Guardando la contraseña en el llavero del escritorio…');
       if(context.seed?.tailnet)loc.tailnet=context.seed.tailnet;
-      const r=await api.netServerSave(loc);if(!valid())return;if(!r?.ok)return showNetFail(r);
+      const r=await api.netServerSave(loc,saved?.id||null,context.legacy?context.locations:null);if(!valid())return;if(!r?.ok)return showNetFail(r);
       if(!context.legacy)NetworkView.rememberResult(r.server,result);
       await NetworkView.reload();if(!valid())return;clsMod();
       if(context.onConnected){await context.onConnected(result).catch(showAppError);return;}

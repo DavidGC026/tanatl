@@ -99,14 +99,16 @@
     let generation = 0,
       scanId = 0;
     function cancel() {
+      refreshConnections=null;
       generation++;
       if (scanId) {
         api.searchCancel(scanId).catch(showAppError);
         scanId = 0;
       }
     }
-    let catalogPage = null;
+    let catalogPage = null,refreshConnections=null;
     const unsubscribe = api.onCfgChanged(({key}) => {
+      if(d.open&&refreshConnections&&['network-servers','connections-system'].includes(key))refreshConnections().catch(showAppError);
       if (key === 'tool-registry' && d.open && catalogPage) catalogPage().catch(showAppError);
     });
     d.addEventListener('close', () => { cancel(); unsubscribe(); }, { once: true });
@@ -267,7 +269,7 @@
       if(scanId) api.searchCancel(scanId).catch(showAppError);
       scanId=0;
     }
-    const context = {body, screen, status, action, current, startTask, checkConversion, cancelCheck, async openFolder(folder) {
+    const context = {body, screen, refreshConnections(fn){refreshConnections=fn;}, status, action, current, startTask, checkConversion, cancelCheck, async openFolder(folder) {
       d.close();
       await nav(folder);
     }};

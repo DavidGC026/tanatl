@@ -252,10 +252,22 @@ pub fn profile_task(
         return Err("Otra instancia administra las conexiones".into());
     }
     if method == "connectionSave" {
-        let profile: Profile = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+        let profile: Profile = serde_json::from_value({
+            let mut data = args.clone();
+            if let Some(obj) = data.as_object_mut() {
+                obj.remove("existingId");
+            }
+            data
+        })
+        .map_err(|e| e.to_string())?;
         let uri = profile.uri()?;
         let id = format!("{:x}", Sha256::digest(uri.as_str()));
         let previous = rows.iter().position(|r| r["id"] == id);
+        if let Some(expected) = args.get("existingId").and_then(Value::as_str) {
+            if expected != id || previous.is_none() {
+                return Err("El perfil cambió o se eliminó en otra ventana".into());
+            }
+        }
         let mut row = json!({"id":id,"profile":profile});
         if let Some(i) = previous {
             row["mountPath"] = rows[i]["mountPath"].clone();
@@ -277,7 +289,7 @@ pub fn profile_task(
         .position(|r| r["id"] == id)
         .ok_or("El perfil ya no existe")?;
     if method == "connectionRemove" {
-        rows.remove(i);
+        rows.retain(|row| row["id"] != id);
         return crate::storage::save(&core.config_dir, STORE, &book);
     }
     let spec = rows[i]["profile"].clone();
@@ -329,6 +341,8 @@ pub fn profile_task(
     }) {
         entry["mountPath"] = mounted["path"].clone();
         crate::storage::save(&core.config_dir, STORE, &book)?;
+    } else {
+        return Err("El perfil cambió durante la conexión".into());
     }
     Ok(mounted)
 }
@@ -362,6 +376,34 @@ pub(crate) fn rate(
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+    #[test]
+    fn system_removal_prunes_duplicates_and_rejects_stale_edits() {
+        for (protocol, port) in [("sftp", 22), ("nfs", 2049), ("davs", 443)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let core = ExplorerCore::with_dirs(
+                tmp.path().join("home"),
+                tmp.path().join("cfg"),
+                tmp.path().join("cache"),
+            )
+            .unwrap();
+            let mut profile = json!({"protocol":protocol,"port":port,"user":"","host":"offline.invalid","name":"Test","remotePath":"/","favorite":true,"tags":[],"limitKib":0,"reconnect":true});
+            let id = profile_call(&core, "connectionSave", &profile).unwrap()["id"].clone();
+            let row = json!({"profile":profile,"id":id,"mountPath":"/mnt/fixture"});
+            crate::storage::save(
+                &core.config_dir,
+                STORE,
+                &json!({"version":1,"profiles":[row,row]}),
+            )
+            .unwrap();
+            profile_call(&core, "connectionRemove", &json!({"id":id})).unwrap();
+            profile["existingId"] = id;
+            assert!(profile_call(&core, "connectionSave", &profile).is_err());
+            assert_eq!(
+                profile_call(&core, "connectionList", &json!({})).unwrap()["profiles"],
+                json!([])
+            );
+        }
+    }
     #[test]
     fn system_profiles_round_trip_without_credentials_and_limits_use_component_boundaries() {
         let tmp = tempfile::tempdir().unwrap();

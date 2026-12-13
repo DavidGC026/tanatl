@@ -26,6 +26,28 @@ pub(crate) fn call(
     {
         return Some(Err("Usa las preferencias de equipos de Red.".into()));
     }
+    if matches!(method, "loadCfg" | "saveCfg")
+        && args.first().and_then(Value::as_str) == Some("networks")
+    {
+        return Some((|| {
+            let _lock = crate::network_servers::registry_lock(core)?;
+            let current = load(&core.config_dir, "networks", json!({"locations":[]}))?;
+            if method == "loadCfg" {
+                return Ok(current);
+            }
+            if args.get(2).is_some_and(|expected| expected != &current) {
+                return Err(
+                    "Los accesos cambiaron en otra ventana. Actualiza Red y vuelve a intentarlo."
+                        .into(),
+                );
+            }
+            save(
+                &core.config_dir,
+                "networks",
+                args.get(1).ok_or("Faltan los accesos")?,
+            )
+        })());
+    }
     Some(match method {
         "loadCfg" => (|| {
             load(
@@ -102,6 +124,9 @@ pub(crate) fn load(dir: &Path, name: &str, default: Value) -> Result<Value, Stri
     let data: Value = serde_json::from_reader(file)
         .map_err(|e| format!("El JSON de {} no es válido: {e}", path.display()))?;
     if name == "networks" {
+        if !data["locations"].is_array() {
+            return Err("Configuración de red no reconocida. Se conserva el original.".into());
+        }
         let clean = network_preferences(&data);
         // Migrate legacy Electron preferences before returning them to the renderer.
         if clean != data {

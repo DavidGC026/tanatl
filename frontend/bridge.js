@@ -91,11 +91,13 @@
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
   const launchMethods = new Set(['openFile','openTerminal','openWith']);
   // Other Explorer windows reload these after a successful write instead of overwriting it later.
-  methods.push('netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
+  methods.push('netRecentRemove','netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
   methods.push('cloudSetEnabled','cloudAccounts','cloudSetupBegin','cloudSetupCancel','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
   const sharedConfig = {
     setToolEnabled: () => 'tool-registry',
     cloudSetup: () => 'cloud-accounts', cloudSetEnabled: () => 'cloud', cloudAdd: () => 'cloud', cloudRun: () => 'cloud', cloudAutomatic: () => 'cloud', cloudRemove: () => 'cloud',
+    desktopTool: args => ['connectionSave','connectionRemove'].includes(args[0]) && 'connections-system',
+    netRecentRemove: () => 'network-servers',
     netServerDetails: () => 'network-servers', netPinSet: () => 'network-servers', netServerSave: () => 'network-servers', netServerRemove: () => 'network-servers',
     netServerPolicy: () => 'network-servers', netServerForget: () => 'network-servers',
     netServerOpen: args => args[1] && 'network-servers',
