@@ -4,7 +4,7 @@ use std::{
     io,
     os::{
         fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
 };
@@ -43,7 +43,7 @@ impl Stage {
             .keep();
         let workspace = open(&path)?;
         let payload = PathBuf::from(format!("/proc/self/fd/{}/contenido", workspace.as_raw_fd()));
-        if let Err(e) = fs::DirBuilder::new().create(&payload) {
+        if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&payload) {
             if same(&path, &workspace) {
                 let _ = fs::remove_dir(&path);
             }
@@ -62,6 +62,23 @@ impl Stage {
         same(&self.path, &self.workspace) && same(&self.payload, &self.root)
     }
 }
+// Only directories can impede unlink. Never follow links or chmod files,
+// which may also be hard linked outside the staging area.
+fn allow_cleanup(dir: &File, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    let _ = rustix::fs::fchmod(dir, rustix::fs::Mode::from_raw_mode(0o700));
+    if let Ok(entries) = fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if let Ok(child) = open(&entry.path()) {
+                    allow_cleanup(&child, depth + 1);
+                }
+            }
+        }
+    }
+}
 impl Drop for Stage {
     fn drop(&mut self) {
         if !same(&self.path, &self.workspace) {
@@ -71,6 +88,7 @@ impl Drop for Stage {
             if self.published {
                 let _ = fs::remove_dir(&self.payload);
             } else {
+                allow_cleanup(&self.root, 0);
                 let _ = fs::remove_dir_all(&self.payload);
             }
         }

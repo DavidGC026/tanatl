@@ -346,7 +346,11 @@ fn extract_one(file: &Path, budget: &mut extract::Budget) -> Result<PathBuf, Str
             &only.file_name(),
             only.file_type().map_err(|e| e.to_string())?.is_dir(),
         )?,
-        _ => place(payload, &base, &archive_stem(name), true)?,
+        _ => {
+            budget.group_mode(&stage.root).map_err(|e| e.to_string())?;
+            budget.check().map_err(|e| e.to_string())?;
+            place(payload, &base, &archive_stem(name), true)?
+        }
     };
     stage.published = true;
     let target = parent.join(result.file_name().ok_or("Destino inválido")?);

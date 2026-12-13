@@ -31,6 +31,7 @@ unsafe extern "C" {
     fn archive_entry_hardlink(e: Handle) -> *const c_char;
     fn archive_entry_symlink(e: Handle) -> *const c_char;
     fn archive_entry_filetype(e: Handle) -> u32;
+    fn archive_entry_perm(e: Handle) -> u32;
     fn archive_entry_size(e: Handle) -> i64;
     fn archive_entry_size_is_set(e: Handle) -> c_int;
     fn archive_read_data(a: Handle, buffer: *mut c_void, size: usize) -> isize;
@@ -50,6 +51,7 @@ pub(super) struct Budget<'a> {
     cancel: &'a AtomicBool,
     deadline: Instant,
     entries: usize,
+    mask: u32,
     nodes: usize,
     #[cfg(test)]
     after_write: Option<fn(&mut Budget) -> io::Result<()>>,
@@ -61,6 +63,15 @@ impl<'a> Budget<'a> {
             cancel,
             deadline: Instant::now() + Duration::from_secs(600),
             entries: 50_000,
+            // Reading the process mask avoids temporarily changing it in other threads.
+            mask: std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| {
+                    u32::from_str_radix(s.lines().find_map(|l| l.strip_prefix("Umask:"))?.trim(), 8)
+                        .ok()
+                })
+                .unwrap_or(0o077)
+                & 0o777,
             nodes: 50_000,
             #[cfg(test)]
             after_write: None,
@@ -76,6 +87,13 @@ impl<'a> Budget<'a> {
         }
         Ok(())
     }
+    fn mode(&self, perm: u32) -> Mode {
+        Mode::from_raw_mode(perm & 0o755 & !self.mask)
+    }
+    pub(super) fn group_mode(&self, root: &File) -> io::Result<()> {
+        rustix::fs::fchmod(root, self.mode(0o755))?;
+        root.sync_all()
+    }
     fn space(&self, dir: &File, n: u64) -> io::Result<()> {
         let fs = rustix::fs::fstatvfs(dir)?;
         let free = fs.f_bavail.saturating_mul(fs.f_frsize);
@@ -88,7 +106,16 @@ impl<'a> Budget<'a> {
     }
 }
 
-fn output(root: &File, path: &Path, dir: bool, budget: &mut Budget) -> io::Result<Option<File>> {
+type Directories = std::collections::BTreeMap<std::path::PathBuf, u32>;
+
+fn output(
+    dirs: &mut Directories,
+    perm: u32,
+    root: &File,
+    path: &Path,
+    dir: bool,
+    budget: &mut Budget,
+) -> io::Result<Option<File>> {
     let invalid = || io::Error::other("Ruta no válida en el archivo comprimido");
     if path.as_os_str().is_empty()
         || path.as_os_str().len() > 4096
@@ -96,6 +123,7 @@ fn output(root: &File, path: &Path, dir: bool, budget: &mut Budget) -> io::Resul
     {
         return Err(invalid());
     }
+    let mut relative = std::path::PathBuf::new();
     let mut parent = root.try_clone()?;
     let mut components = path.components().peekable();
     let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -119,9 +147,13 @@ fn output(root: &File, path: &Path, dir: bool, budget: &mut Budget) -> io::Resul
                 .into(),
             ));
         }
+        relative.push(name);
         if budget.nodes > 0 {
             match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
-                Ok(()) => budget.nodes -= 1,
+                Ok(()) => {
+                    budget.nodes -= 1;
+                    dirs.insert(relative.clone(), 0o755);
+                }
                 Err(rustix::io::Errno::EXIST) => (),
                 Err(e) => return Err(e.into()),
             }
@@ -136,6 +168,9 @@ fn output(root: &File, path: &Path, dir: bool, budget: &mut Budget) -> io::Resul
     }
     if !dir {
         return Err(invalid());
+    }
+    if !relative.as_os_str().is_empty() {
+        *dirs.get_mut(&relative).ok_or_else(invalid)? = perm;
     }
     Ok(None)
 }
@@ -179,13 +214,14 @@ fn stream(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
         }
         reader
     };
+    let mut dirs = Directories::new();
     let mut buffer = vec![0u8; 128 * 1024];
     loop {
         budget.check()?;
         let mut entry = std::ptr::null_mut();
         // SAFETY: only inspect a successful, non-null header. Its pathname
         // is copied before any subsequent call which could invalidate it.
-        let (name, is_dir, size) = unsafe {
+        let (name, is_dir, perm, size) = unsafe {
             match archive_read_next_header(reader.0, &mut entry) {
                 1 => break,
                 0 if !entry.is_null() => (),
@@ -207,6 +243,7 @@ fn stream(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
             (
                 OsStr::from_bytes(CStr::from_ptr(raw).to_bytes()).to_owned(),
                 kind == 0o040000,
+                archive_entry_perm(entry),
                 (archive_entry_size_is_set(entry) != 0).then(|| archive_entry_size(entry)),
             )
         };
@@ -219,7 +256,7 @@ fn stream(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
         if is_dir && size.unwrap_or_default() != 0 {
             return Err(corrupt());
         }
-        let Some(mut out) = output(root, Path::new(&name), is_dir, budget)? else {
+        let Some(mut out) = output(&mut dirs, perm, root, Path::new(&name), is_dir, budget)? else {
             continue;
         };
         let mut written = 0;
@@ -248,9 +285,32 @@ fn stream(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
         if size.is_some_and(|n| n != written) {
             return Err(corrupt());
         }
+        rustix::fs::fchmod(&out, budget.mode(perm))?;
         out.sync_all()?;
         budget.check()?;
         budget.space(root, 0)?;
+    }
+    // Descendants first, so a read-only directory never prevents creation.
+    for (path, perm) in dirs.into_iter().rev() {
+        budget.check()?;
+        let mut dir = root.try_clone()?;
+        for name in path.iter() {
+            dir = openat(
+                &dir,
+                name,
+                OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?
+            .into();
+        }
+        let mode = budget.mode(perm);
+        if !mode.contains(Mode::RUSR | Mode::XUSR) {
+            return Err(io::Error::other(
+                "Carpeta sin acceso seguro para su propietario",
+            ));
+        }
+        rustix::fs::fchmod(&dir, mode)?;
+        dir.sync_all()?;
     }
     budget.check()
 }
@@ -323,5 +383,81 @@ mod tests {
             assert!(unpack(&file, &root, &mut budget).is_err());
             assert!(!tmp.path().join("data").exists());
         }
+    }
+}
+
+#[cfg(test)]
+mod permissions {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    #[test]
+    fn safe_modes_zip_tar_and_compressed_tar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let modes = [
+            ("nested/run", 0o6755),
+            ("notes", 0o666),
+            ("readme", 0o444),
+            ("unsafe", 0o7777),
+        ];
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        for (name, mode) in modes {
+            let path = root.join("src").join(name);
+            fs::write(&path, b"data").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        fs::set_permissions(root.join("src/nested"), fs::Permissions::from_mode(0o555)).unwrap();
+        for format in ["zip", "tar", "tar.gz"] {
+            let archive = root.join(format!("bundle.{format}"));
+            if format == "zip" {
+                let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+                for (name, mode) in modes {
+                    zip.start_file(
+                        name,
+                        zip::write::SimpleFileOptions::default().unix_permissions(mode),
+                    )
+                    .unwrap();
+                    zip.write_all(b"data").unwrap();
+                }
+                zip.finish().unwrap();
+            } else {
+                assert!(Command::new("tar")
+                    .arg(if format == "tar" { "-cf" } else { "-czf" })
+                    .arg(&archive)
+                    .current_dir(root.join("src"))
+                    .arg(".")
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            for mask in [0o002, 0o077] {
+                let stage = super::super::staging::Stage::new(root).unwrap();
+                let cancel = AtomicBool::new(false);
+                let mut b = Budget::new(&cancel);
+                b.mask = mask;
+                stream(File::open(&archive).unwrap(), &stage.root, &mut b).unwrap();
+                let mode = |name: &str| {
+                    fs::metadata(stage.payload.join(name))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o7777
+                };
+                for (name, perm) in modes {
+                    assert_eq!(mode(name), perm & 0o755 & !mask, "{format} {name}");
+                }
+                assert_eq!(
+                    mode("nested"),
+                    if format == "zip" { 0o755 } else { 0o555 } & !mask
+                );
+                drop(stage);
+                assert!(!root
+                    .read_dir()
+                    .unwrap()
+                    .flatten()
+                    .any(|p| p.file_name().as_bytes().starts_with(b".tanatl-extraer-")));
+            }
+        }
+        fs::set_permissions(root.join("src/nested"), fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
