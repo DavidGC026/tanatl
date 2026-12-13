@@ -172,7 +172,7 @@
     check('Hiding and showing the terminal keeps the same shell',(await terminalRuns()).length===1);
     await nav(root+'/nested');
     focusedPane().el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:250,clientY:200}));
-    const backgroundTerminal=document.querySelector('#ctx .ci');
+    const backgroundTerminal=[...document.querySelectorAll('#ctx .ci')].find(item=>item.textContent.includes('Abrir terminal aquí'));
     check('Right-clicking empty folder space offers Open Terminal Here',backgroundTerminal?.textContent.includes('Abrir terminal aquí'));
     backgroundTerminal.click();
     await waitFor(async()=>(await terminalRuns())[1]===root+'/nested','Open Here launches a tab in the requested directory');
@@ -180,7 +180,16 @@
     terminalButton().click();
     await waitFor(()=>!terminalVisible(),'toolbar hides terminal');
     await nav(originalPath);
-    check('Explorer chrome is in Spanish',document.documentElement.lang==='es'&&document.getElementById('toolbar').textContent.includes('Pegar')&&document.getElementById('sidebar').textContent.includes('Acceso rápido'));
+    check('Explorer chrome is in Spanish',document.documentElement.lang==='es'&&!!document.querySelector('#toolbar button[aria-label="Pegar"]')&&document.getElementById('toolbar').textContent.includes('Ordenar')&&document.getElementById('sidebar').textContent.includes('Acceso rápido'));
+    {
+      const viewButton=document.querySelector('#toolbar [data-menu="view"]'),previousView=ct().vm;
+      viewButton.click();await sleep(50);
+      const details=[...document.querySelectorAll('#ctx .ci')].find(item=>item.textContent.includes('Detalles'));
+      check('Ver menu opens under the command bar with the view modes',document.getElementById('ctx').style.display==='block'&&viewButton.getAttribute('aria-expanded')==='true'&&!!details);
+      details.click();await sleep(50);
+      check('Ver → Detalles switches the view and closes the menu',ct().vm==='list'&&document.getElementById('ctx').style.display==='none'&&!!document.querySelector('#view-toggle button[aria-pressed="true"][aria-label="Detalles"]'));
+      setVM(previousView);
+    }
     QuickPreview.close();
     const selectPreview=name=>{const tile=[...focusedPane().el.querySelectorAll('[data-name]')].find(element=>element.dataset.name===name);if(!tile)throw Error('Missing preview tile: '+name);tile.click();};
     const previewName=()=>document.getElementById('quick-preview-name')?.textContent;

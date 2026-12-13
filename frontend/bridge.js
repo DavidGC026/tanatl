@@ -194,10 +194,10 @@
   addEventListener('DOMContentLoaded', () => {
     const bar = document.querySelector('.titlebar');
     bar?.addEventListener('mousedown', event => {
-      if (event.button === 0 && !event.target.closest('button,input,select')) current.startDragging().catch(showError);
+      if (event.button === 0 && !event.target.closest('button,input,select,.tab')) current.startDragging().catch(showError);
     });
     bar?.addEventListener('dblclick', event => {
-      if (!event.target.closest('button,input,select')) current.toggleMaximize().catch(showError);
+      if (!event.target.closest('button,input,select,.tab')) current.toggleMaximize().catch(showError);
     });
   });
 })();
