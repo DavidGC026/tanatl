@@ -439,7 +439,7 @@ function newTab(p,st){const id=++tc;const t={id,path:p,hist:[p],hi:0,entries:[],
   // Restore a tab's saved back/forward history + view (from the session), if given.
   if(st&&typeof st==='object'){if(Array.isArray(st.hist)&&st.hist.length){t.hist=st.hist.slice();t.hi=Math.min(Math.max(0,st.hi|0),t.hist.length-1);t.path=t.hist[t.hi]||p;}if(st.vm)t.vm=st.vm;
     if(['Carpetas','Equipos','Nube','Llaves SSH'].includes(st.networkSection))t.networkSection=st.networkSection;
-    if(st.networkMounts&&typeof st.networkMounts==='object')t.networkMounts=Object.fromEntries(Object.entries(st.networkMounts).filter(([path,origin])=>path.startsWith('/')&&origin&&/^[a-f0-9]{64}$/.test(origin.id)&&typeof origin.name==='string'));}
+    if(st.networkMounts&&typeof st.networkMounts==='object')t.networkMounts=Object.fromEntries(Object.entries(st.networkMounts).filter(([path,origin])=>path.startsWith('/')&&origin&&(origin.id===null||/^[a-f0-9]{64}$/.test(origin.id))&&typeof origin.name==='string'));}
   tabs.push(t);loadFolderSort(t);return id}
 // addTab creates a tab AND shows it in the focused pane (used by "+", new-tab, etc.)
 function addTab(p){const id=newTab(p);assignTabToPane(focusedPaneIdx,id);saveSessionSoon();}
@@ -952,7 +952,7 @@ if(window.api&&window.api.onRefresh) window.api.onRefresh(()=>refreshAllPanes().
 
 function renderABar(){const t=ct(),virtual=isVirtualPage(t.path), origin=NetworkView.mountOrigin(t),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" onclick="nav('/')">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" onclick="nav('${esc(acc)}')">${escAttr(parts[i])}</span>`}if(ComputerView.isPage(t.path)){
     ph=`<button class="ps" onclick="nav(ComputerView.root)">Este equipo</button>`;
-  }else if(virtual||origin){
+  }else if(virtual||origin?.[1]){
     ph=`<button class="ps" onclick="nav(NetworkView.root)">Red</button>`;
     const id=origin?.[1]||t.path.slice(NetworkView.root.length+1);
     if(id&&/^[a-f0-9]{64}$/.test(id)){
@@ -1426,7 +1426,7 @@ function goFwd(){const t=ct();if(t&&t.hi<t.hist.length-1){t.hi++;nav(t.hist[t.hi
 function goUp(){const t=ct();if(!t)return;
   if(ComputerView.isPage(t.path))return;
   if(NetworkView.isPage(t.path)){if(t.path!==NetworkView.root)return nav(NetworkView.root);return;}
-  const origin=NetworkView.mountOrigin(t);if(origin&&origin[0]===t.path)return nav(NetworkView.route(origin[1]));
+  const origin=NetworkView.mountOrigin(t);if(origin&&origin[0]===t.path)return nav(origin[1]?NetworkView.route(origin[1]):NetworkView.root);
   // Como en Windows: subir desde la raíz lleva a la lista de unidades.
   if(t.path==='/')return nav(ComputerView.root);
   nav(t.path.replace(/\/[^/]+\/?$/,'')||'/')}
@@ -1740,7 +1740,7 @@ NetworkManagement.configure({
       const tab=tabOfPane(panes[i]);
       if(tab&&(tab.path===path||tab.path.startsWith(path+'/'))){
         const origin=NetworkView.mountOrigin(tab);
-        navPane(i,origin?NetworkView.route(origin[1]):qp.home).catch(showAppError);
+        navPane(i,origin?.[1]?NetworkView.route(origin[1]):qp.home).catch(showAppError);
       }
     }
   }

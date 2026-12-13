@@ -922,7 +922,8 @@ console.log(`Frontend verified: 2 inline scripts, bridge parity (${preloadMethod
   assert.equal(removals,1);
   assert.equal(vm.runInContext('tabs[0].path',context),'tanatl:red');
   assert.equal(vm.runInContext('tabs[1].path',context),live.path);
-  assert.equal(vm.runInContext('Object.keys(tabs[1].networkMounts).length',context),0);
+  assert.equal(vm.runInContext('NetworkView.mountOrigin(tabs[1])[1]',context),null);
+  assert.equal(vm.runInContext('NetworkView.mountOrigin(tabs[1])[0]',context),live.path);
   await context.reloadSharedConfig({key:'network-servers'});
   assert.equal(writes,0);
 }

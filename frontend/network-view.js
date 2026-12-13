@@ -26,16 +26,27 @@ const NetworkView=(()=>{
     const gen=++reloadVersion,r=checked(await api.netServers());if(gen!==reloadVersion)return;servers=r.servers;
     const ids=new Set(servers.map(s=>s.id));
     for(const id of listings.keys())if(!ids.has(id))listings.delete(id);
+    let routesChanged=false;
     for(const t of tabs){
-      for(const [path,origin] of Object.entries(t.networkMounts||{}))if(!ids.has(origin.id))delete t.networkMounts[path];
+      // Keep the mount boundary for transfer admission after deleting its profile.
+      for(const [path,origin] of Object.entries(t.networkMounts||{})){
+        if(origin.id&&!ids.has(origin.id)){
+          t.networkMounts[path]={id:null,name:origin.name};
+          routesChanged=true;
+        }
+      }
+      if(t.networkRetry&&!ids.has(t.networkRetry)){t.networkRetry=false;t.networkNotice='';}
+      if(t.hist)t.hist=t.hist.map(p=>isPage(p)&&p!==root&&!serverAt(p)?root:p);
       if(isPage(t.path)&&t.path!==root&&!serverAt(t.path)){
         t.networkTicket=(t.networkTicket||0)+1;t.networkBusy='';t.networkSelected='';
-        t.path=root;t.networkSection='Equipos';
+        routesChanged=true;t.path=root;t.networkSection='Equipos';
         if(t.hist)t.hist[t.hi]=root;
       }
     }
     if(serverDialog?.saved&&!ids.has(serverDialog.saved.id))clsMod();
-    renderTB();
+    if(routesChanged&&panes.length){
+      renderTabs();renderPaneHdrs();renderTB();renderABar();updTitle();saveSessionSoon();
+    }
     redraw();
   }
   function mountOrigin(t){
