@@ -33,6 +33,50 @@
     throw Error(label);
   }
   const windowLabel = window.__TAURI__.window.getCurrentWindow().label;
+  async function navigateSession(minutes){
+    await explorerReady;
+    const root=await api.homedir(), start=performance.now();
+    const main=windowLabel==='main';
+    let visits=0, minute=0;
+    const dirs=['photos','documents','large'];
+    while(true){
+      const seconds=(performance.now()-start)/1000;
+      if(main&&seconds>=60*minute){
+        const windows=await api.explorerWindowCount();
+        await api.saveCfg('qa-sample',{minute,seconds,visits,windows,panels:panes.length,dom:document.querySelectorAll('*').length});
+        await until(()=>api.loadCfg('qa-ack-'+minute,false),'Missing sample');
+        if(minute===minutes)break;
+        if(minute===30){
+          await openInOtherPane(root+'/photos');
+          await api.openWindow(root+'/documents');
+        }
+        minute=Math.min(minutes,minute+5);
+      }
+      if(!main&&await api.loadCfg('qa-stop',false))break;
+      const dir=dirs[visits%dirs.length];
+      await nav(root+'/'+dir,false,false);
+      for(let i=0;focusedPane().paging&&i<600;i++)await sleep(100);
+      if(ct().entries.length!==(dir==='large'?10000:24))throw Error('Listado incompleto en '+dir);
+      focusedPane().el.scrollTop=focusedPane().el.scrollHeight/2;
+      visits++;
+      await sleep(3000);
+    }
+    if(main){
+      await api.saveCfg('qa-stop',true);
+      for(let i=0;i<600&&await api.explorerWindowCount()>1;i++)await sleep(100);
+      if(await api.explorerWindowCount()!==1)throw Error('No cerró la segunda ventana');
+      await window.__TAURI__.core.invoke('smoke_report',{report:{ok:true,expectClose:true}});
+    }
+    document.querySelector('.titlebar .wb .cl').click();
+  }
+  if(windowLabel==='main'||windowLabel.startsWith('explorer-')){
+    const minutes=await api.loadCfg('qa-duration',0);
+    if(minutes){
+      try{await navigateSession(minutes);}
+      catch(e){await window.__TAURI__.core.invoke('smoke_report',{report:{ok:false,error:String(e),stack:e.stack}});}
+      return;
+    }
+  }
   if (windowLabel.startsWith('explorer-')) {
     // Window opened from the sidebar menu: its own folder, its own search events, no session writes.
     const report = payload => window.__TAURI__.event.emitTo('main', 'smoke-window', payload);
