@@ -108,6 +108,7 @@
     if (method.startsWith('transfer') && method !== 'transferList' && result?.ok === 1) tauri.event.emit('fx:tasks-changed', {}).catch(showError);
     const key = Object.hasOwn(sharedConfig,method) && sharedConfig[method](args);
     if (key && (result?.ok !== 0 || method==='cloudRun') && !result?.skipped) tauri.event.emit('fx:cfg-changed', { key, from: current.label }).catch(showError);
+    if(result?.ok===1&&result.mountWarning)showError(result.mountWarning,true);
     if(result?.ok===1&&result.metadataWarnings?.length)showError('Copia completada. Algunos atributos no se pudieron conservar:\n'+result.metadataWarnings.slice(0,8).join('\n'),true);
     if (result?.ok === 0) {
       if (thumbnailMethods.has(method)) { console.warn(`${method}: ${result.error}`); return null; }

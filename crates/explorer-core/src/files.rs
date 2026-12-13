@@ -495,10 +495,11 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
                 return operations::copy_or_move_across(&source_parent.join(name), &parent, true)
             }
             Err(e) => {
+                let e = crate::sshfs::publication_error(&parent, e.into());
                 return Err(format!(
                     "No se pudo mover {}; se conservó el origen: {e}",
                     source.display()
-                ))
+                ));
             }
         }
     }
@@ -548,6 +549,7 @@ fn rename(source: &Path, name: &str) -> Result<Value, String> {
         rustix::fs::RenameFlags::NOREPLACE,
     )
     .map_err(|e| {
+        let e = crate::sshfs::publication_error(source.parent().unwrap_or(source), e.into());
         format!("No se pudo cambiar el nombre (no se reemplazan archivos existentes): {e}")
     })?;
     Ok(json!({"ok":1}))

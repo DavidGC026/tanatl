@@ -1,4 +1,6 @@
 //! Linux SSHFS mounts with explicit host-key confirmation and in-memory credentials.
+mod compat;
+pub(crate) use compat::publication_error;
 mod process;
 mod trust;
 
@@ -302,9 +304,8 @@ fn mount(
         {
             return Ok(mount_result(loc, &path));
         }
-        if !unmount(&path) {
-            return Err(failure("fuse"));
-        }
+        // A failed health check never authorizes removing an existing mount.
+        return Err(failure("fuse"));
     }
     if any_mount_at(&path) {
         return Err(failure("fuse"));
@@ -339,7 +340,11 @@ fn mount_result(loc: &Location, path: &Path) -> Value {
     let _ = uri.set_port(Some(loc.port));
     let _ = uri.set_username(&loc.user);
     uri.set_path(&loc.remote);
-    json!({"ok":1,"type":"sshfs","mountPath":path,"uri":uri.to_string()})
+    compat::describe(
+        json!({"ok":1,"type":"sshfs","mountPath":path,"uri":uri.to_string()}),
+        path,
+        &format!("fluent-sshfs-{}", loc.id()),
+    )
 }
 
 struct BrowseDirectory(PathBuf);
@@ -436,7 +441,11 @@ fn start(
     path: &Path,
     source: &str,
 ) -> Result<Running, Value> {
+    let readonly = source == "fluent-sshfs-browse" || !compat::client_writable();
     let mut command = Command::new("sshfs");
+    if readonly {
+        command.args(["-o", "ro"]);
+    }
     command.args(["-f", "-F", "/dev/null", "-p", &loc.port.to_string()]);
     for option in [
         "StrictHostKeyChecking=yes".to_string(),
@@ -536,7 +545,10 @@ fn start(
                 None,
             )
             .and_then(|probe| probe.finish(deadline.saturating_duration_since(Instant::now())));
-            if ready.is_ok() && matches!(running.poll(), Ok(None)) {
+            if ready.is_ok()
+                && (!readonly || compat::mode(path, source) == Some(true))
+                && matches!(running.poll(), Ok(None))
+            {
                 return Ok(running);
             }
             thread::sleep(Duration::from_millis(30));
@@ -960,13 +972,42 @@ mod integration_tests {
         );
         let result = (|| -> Result<(), String> {
             assert!(fs::read_to_string(path.join("fixture.txt")).is_ok());
+            if std::env::var("TANATL_TEST_OLD_SSHFS").as_deref() == Ok("1") {
+                assert_eq!(mounted["readOnly"], true);
+                assert!(mounted["mountWarning"].as_str().unwrap().contains("3.7.7"));
+                let src = core.home_dir.join("must-remain.txt");
+                fs::create_dir_all(&core.home_dir).unwrap();
+                fs::write(&src, b"source").unwrap();
+                assert_eq!(
+                    fs::write(path.join("must-remain.txt"), b"x")
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::ReadOnlyFilesystem
+                );
+                assert!(core.call("moveTo", json!([src, path])).is_err());
+                assert_eq!(fs::read(&src).unwrap(), b"source");
+                assert!(!path.join("must-remain.txt").exists());
+                return Ok(());
+            }
+            assert_ne!(mounted["readOnly"], true);
             fs::write(path.join("backend-roundtrip.txt"), b"SSHFS roundtrip")
                 .map_err(|error| error.to_string())?;
             assert_eq!(
                 fs::read(path.join("backend-roundtrip.txt")).unwrap(),
                 b"SSHFS roundtrip"
             );
-            fs::remove_file(path.join("backend-roundtrip.txt")).unwrap();
+            let original = fs::read(path.join("fixture.txt")).unwrap();
+            let src = path.join("backend-roundtrip.txt");
+            assert!(core
+                .call("smartRename", json!([src, "fixture.txt"]))
+                .is_err());
+            assert_eq!(fs::read(path.join("fixture.txt")).unwrap(), original);
+            core.call("smartRename", json!([src, "published.txt"]))?;
+            assert_eq!(
+                fs::read(path.join("published.txt")).unwrap(),
+                b"SSHFS roundtrip"
+            );
+            fs::remove_file(path.join("published.txt")).unwrap();
             crate::network_servers::verify_mounted_removal(&core, &location, &path);
             crate::transfers::recovery_tests::interrupted_sshfs_move_requires_review(&path);
             let reused = call("netMount", &location);

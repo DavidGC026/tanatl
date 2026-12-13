@@ -515,7 +515,12 @@ fn publish(
         ) {
             Ok(()) => return Ok((name, number)),
             Err(rustix::io::Errno::EXIST) => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(crate::sshfs::publication_error(
+                    &anchored(parent),
+                    error.into(),
+                ))
+            }
         }
     }
     Err(io::Error::other(
@@ -961,7 +966,7 @@ pub(crate) fn transfer_checkpointed(
                 RenameFlags::NOREPLACE,
             )
             .map(|()| name.to_owned())
-            .map_err(Into::into)
+            .map_err(|e| crate::sshfs::publication_error(destination, e.into()))
         }),
         PublishChoice::Replace(expected) => {
             (|| -> io::Result<OsString> {
