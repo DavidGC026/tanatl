@@ -4,7 +4,7 @@
 
 **Apta como candidata local para pruebas de campo. La publicación estable queda pendiente.** Las comprobaciones en entornos aislados avalan las correcciones del núcleo. Los límites de cobertura y las intermitencias observadas se detallan más abajo.
 
-Rama local `astra/hardening-rc2`, base `079fd071b69b20801255041473d8cc36ac333d5c` y compilación final `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Tras esa compilación sólo cambiaron la definición de CI y la documentación. La entrega incluye la [matriz de hallazgos](RC2_AUDIT_RESOLUTION.md), el [procedimiento de construcción](BUILD_PROVENANCE.md), la [lista de pruebas físicas](PHYSICAL_TEST_CHECKLIST.md) y las evidencias en `mediciones/`. Sin envío a GitHub, fusión, despliegue ni publicación de una release.
+Rama local `astra/hardening-rc2`, base `079fd071b69b20801255041473d8cc36ac333d5c` y compilación final `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Tras esa compilación sólo cambiaron la definición de CI, la prueba gráfica de depuración y la documentación. La entrega incluye la [matriz de hallazgos](RC2_AUDIT_RESOLUTION.md), el [procedimiento de construcción](BUILD_PROVENANCE.md), la [lista de pruebas físicas](PHYSICAL_TEST_CHECKLIST.md) y las evidencias en `mediciones/`. Sin envío a GitHub, fusión, despliegue ni publicación de una release.
 
 ## Pruebas sobre la revisión de compilación
 
@@ -27,6 +27,16 @@ Linux x86-64 con Rust 1.100.1, Cargo 1.100.1, CLI Tauri 2.12.4, Node 24.22.3 y n
 | Producción y paquetes | Compilación optimizada en 3 min 12 s con caché. Pasaron siete controles de procedencia. Debian 13 amd64 desechable instaló RC1, actualizó a RC2, comprobó dependencias, versión y autoinicio y retiró el paquete conservando los datos de prueba. La copia extraída coincide con el ELF y el recibo. |
 
 Diez de las trece pruebas optativas del núcleo se ejercitaron por separado. Se incluyen el sandbox, el montaje sustituido por bind, el lector PDF, los vectores con servicio local de prueba, la sincronización WebDAV desechable, Samba, SSHFS, GVfs, el volumen lleno y el llavero. Las dos pruebas de consentimiento OAuth y el descubrimiento SMB por red local quedaron fuera. Ejecutar un cliente Samba de bucle local sólo demuestra la conexión directa. La prueba opcional de Tauri requiere un controlador de presión en una VM.
+
+## Revalidación tras restaurar el historial
+
+Se verificaron las 44 sumas originales y se recuperó la rama hasta `8cf4e94`. Desde la copia se reprodujo la [compilación optimizada](BUILD_PROVENANCE.md). El ciclo Debian 13 volvió a instalar RC1, actualizar a RC2, comprobar dependencias y arranque sin pantalla, retirar el paquete y conservar los dos archivos de control. La entrega mantiene el ejecutable, el DEB, la receta y las fuentes de Arch originales.
+
+Con el árbol restaurado como referencia se repitieron los controles de Rust y frontend, las auditorías, las 254 pruebas ordinarias del núcleo y las 11 de Tauri. Pasaron de nuevo las diez optativas del núcleo, el ensayo de dos reglas bajo presión en 125,83 s y cinco repeticiones consecutivas de la automatización. Se volvió a verificar la lectura con SSHFS 3.7.3, la publicación con 3.7.7, el recurso ocupado, Samba, la extracción sobre SSHFS, los perfiles SFTP y WebDAV TLS, la recuperación con volumen lleno y el llavero aislado.
+
+En la repetición inicial pasaron las 212 comprobaciones ordinarias. El recorrido ampliado falló después de 51 al comprobar el vídeo y pasó las 277 al repetirlo sin cambios en la prueba. Una sonda separada reprodujo la [lectura prematura de dimensiones](NATIVE_SMOKE_REPORT.md) en 21 de 50 aperturas. Tras `1b970ba` se recompiló en depuración y pasaron el recorrido ordinario (212), el ampliado (277), cancelación y reapertura con dos ventanas, los cinco grupos frontend, Rustfmt, Cargo check, Clippy, las 11 pruebas de Tauri y otras cinco ejecuciones consecutivas de automatizaciones. El código de producción se mantuvo intacto.
+
+Las evidencias adicionales están en `mediciones/revalidacion/`. Se preservan el fallo inicial en `video-incidencia.json`, el recorrido anterior al ajuste en `ampliado-previo.json`, la sonda en `video.json` y los resultados posteriores en `ordinario.json`, `ampliado.json` y `resultados.txt`. Los diagnósticos de GIO por el dispositivo vacío de hostfs volvieron a aparecer en la máquina virtual. Véase [seguridad](SECURITY_REVIEW.md).
 
 ## Incidencias y repeticiones
 

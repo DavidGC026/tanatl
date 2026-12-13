@@ -4,6 +4,25 @@
 
 Se ejecutó `npm run build:debug` en la revisión de producción y se usaron VM independientes con Xvfb a 1440×960 y D-Bus privado. El smoke estándar finalizó 212 comprobaciones. El recorrido de `scripts/smoke-network.py` verificó cancelación, eliminación en la segunda ventana y reapertura. Dos recorridos ampliados independientes finalizaron las 277 comprobaciones cada uno. Los resultados estructurados están en `mediciones/smoke.json`, `extended.json` y `extended-repeat.json` de la entrega. Los dos fallos en revisiones anteriores se conservan en [la validación de RC2](RC2_VALIDATION.md). No se modificaron `tests/smoke.js` ni los plazos para obtener estos resultados.
 
+## Revalidación de la lectura de vídeo en WebKitGTK
+
+El recorrido ampliado de la revalidación se interrumpió después de 51 comprobaciones en `The Tanatl viewer decodes real video`. Ese paso leía las dimensiones en cuanto `readyState` alcanzaba `HAVE_METADATA`. Una sonda de depuración abrió 50 veces el MP4 generado por `scripts/smoke.py` con FFmpeg y el visor de Tanatl. En 21 aperturas la primera lectura dio 0 × 0 con duración de 3 s, diez de ellas incluso con `readyState=4`. La primera muestra con dimensiones llegó entre 50 y 442 ms después de esa lectura. Las 50 aperturas acabaron en 96 × 64 y 3 s. Los intervalos son de observación con sondeo cada 50 ms. El intento fallido original no registró los valores individuales.
+
+El cambio `1b970ba` espera dimensiones positivas y duración finita y positiva en el mismo `waitFor` de 150 intentos. Después comprueba ancho 96, alto 64 y al menos 2,9 s. Conserva las pruebas de búsqueda, reproducción y liberación del vídeo. La sonda y las muestras están en `mediciones/revalidacion`. La prueba sólo se inyecta en depuración o QA según `src-tauri/src/main.rs`. No cambia el visor distribuido.
+
+Para repetir la sonda, usa una copia desechable de la rama con los requisitos de [TESTING.md](../../TESTING.md). Define `ENTREGA` con la ruta absoluta de la carpeta descomprimida. La sonda sustituye al arnés sólo en esa copia. Los recorridos completos se ejecutan en una copia sin esa sustitución.
+
+```sh
+cp "$ENTREGA/mediciones/revalidacion/sonda-video.js" tests/smoke.js
+npm ci --ignore-scripts
+npm run build:debug
+base=$(mktemp -d)
+mkdir "$base/files" "$base/config" "$base/cache"
+ffmpeg -v error -f lavfi -i 'testsrc2=s=96x64:r=12' -t 3 -threads 1 -c:v libx264 -movflags +faststart "$base/files/video.mp4"
+FLUENT_SMOKE_ROOT="$base" FLUENT_SMOKE_REPORT="$base/reporte.json" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' src-tauri/target/debug/tanatl
+cat "$base/reporte.json"
+```
+
 ## Diagnóstico del sondeo
 
 El registro de la primera fase se detuvo tras 165 comprobaciones. Una repetición de diagnóstico de la base alcanzó 209 con más margen global. Por sí solo el registro inicial no identifica un controlador culpable. En el invitado no había nodos de GPU. Se reprodujo el síntoma en el mismo punto al bloquear el primer intento de codificar dos fotogramas sintéticos con FFmpeg. El guion esperaba que apareciera «Motor previsto» aun cuando un fallo de capacidad ya había dejado el control en error. Un fallo transitorio del codificador de CPU podía conservarse cinco minutos. Además, la ejecución anterior contaba 90 segundos para toda la suite, incluyendo pruebas ajenas al vídeo.

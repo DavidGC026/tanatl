@@ -1,6 +1,6 @@
 # Procedencia de compilación de Tanatl
 
-La revisión de compilación de RC2 es `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Los cambios posteriores de CI y los informes se pueden consultar en la punta de `astra/hardening-rc2`. Para rehacer el artefacto de referencia, usar un árbol separado en esa revisión. Para compilar cualquier otra revisión, generar un manifiesto nuevo desde esa revisión.
+La revisión de compilación de RC2 es `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Los cambios posteriores de CI, la prueba gráfica y los informes se pueden consultar en la punta de `astra/hardening-rc2`. Para rehacer el artefacto de referencia, usar un árbol separado en esa revisión. Para compilar cualquier otra revisión, generar un manifiesto nuevo desde esa revisión.
 
 ```sh
 git worktree add --detach ../tanatl-build 8263a3b8356f20dd19bdf425e9a2f39b77dd14e6
@@ -38,7 +38,13 @@ cmp tanatl "$tmp/usr/bin/tanatl"
 cmp provenance.json "$tmp/usr/share/doc/tanatl/provenance.json"
 ```
 
-La entrega contiene un `git bundle` de la rama con historia completa. `git clone -b astra/hardening-rc2 tanatl.bundle recuperado` reconstruye el árbol. `git -C recuperado diff --stat 8263a3b HEAD` permite identificar cambios en informes y CI después de la compilación.
+La entrega contiene un `git bundle` de la rama con historia completa. `git clone -b astra/hardening-rc2 tanatl.bundle recuperado` reconstruye el árbol. `git -C recuperado diff --stat 8263a3b HEAD` permite identificar cambios en informes, pruebas y CI después de la compilación. El archivo de fuentes de Arch corresponde al commit de producción. Para repetir las pruebas actualizadas se debe usar la punta del historial recuperado.
+
+## Reconstrucción desde la entrega
+
+Se restauró la rama con Git, se verificó la historia con `git fsck --full` y se seleccionó `8263a3b` en la copia. La huella de fuentes fue `2b406d70dadf94273dc2098fdde44149dde5f2ab9a8543d86f388a85ec481816`. La receta y el archivo de fuentes regenerados para Arch coincidieron byte por byte. Se limpió el paquete Tanatl en modo release, conservando la caché de dependencias, y se volvió a compilar y empaquetar para Debian. Pasaron los siete casos de `packaging/test-production.py`, incluida la sustitución por RC1 con suma recalculada.
+
+La nueva compilación dio `6faf27fc0769defbacb34dfad42f67bdb7f4688ccd1244e36a779fc00b20accf`. El único campo diferente en el manifiesto fue el SHA-256 del ELF. Se observaron rutas absolutas distintas de `crates/explorer-core/src` en las cadenas de ambos binarios y distintos identificadores de enlace. No se atribuyen todas las diferencias a una causa única. La entrega conserva el ELF original `5161ba8b…` y su DEB. El recibo de la recompilación queda en `mediciones/revalidacion/recompilacion.json` para comparación.
 
 ## Límites
 
