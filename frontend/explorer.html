@@ -568,6 +568,7 @@ function renderViewToggle(){
 const menuItem=(label,action,{icon='',hint='',checked=null,radio=false,disabled=false,attrs=''}={})=>
   `<button class="ci" role="${checked===null?'menuitem':radio?'menuitemradio':'menuitemcheckbox'}"${checked===null?'':` aria-checked="${!!checked}"`}${disabled?' disabled':''} ${attrs} onclick="hideCtx();${action}"><span class="ck">${checked?DvgIcons.action(radio?'dot':'check'):icon?DvgIcons.action(icon):''}</span><span class="cl">${label}</span>${hint?`<span class="hint">${hint}</span>`:''}</button>`;
 const menuSep='<div class="csp" role="separator"></div>';
+const bookmarkItem=path=>menuItem(bm.bookmarks.includes(path)?'Quitar de Marcadores':'Agregar a Marcadores',`toggleSavedFolder('bookmarks','${esc(path)}').catch(showAppError)`,{icon:'bookmark'});
 const menuHead=text=>`<div class="cmh" role="presentation">${text}</div>`;
 function barMenuHtml(kind){
   const t=ct();
@@ -592,7 +593,7 @@ function barMenuHtml(kind){
     return menuItem('Deshacer','FileTools.undo().catch(showAppError)',{icon:'undo',hint:'Ctrl+Z'})+
       menuItem('Seleccionar todo','selectAllEntries()',{icon:'selectAll',hint:'Ctrl+A',disabled:virtual})+menuItem('No seleccionar nada','selectNoEntries()',{disabled:virtual})+menuItem('Invertir selección','invertSelection()',{disabled:virtual})+menuSep+
       menuItem('Abrir terminal aquí','openTerminalHere(undefined,true)',{icon:'terminal',hint:'F4',checked:terminalVisible||null,disabled:virtual})+
-      menuItem('Abrir en Fotos','openPhotosGallery()',{icon:'image',disabled:virtual})+menuItem('Copiar ruta',`copyPathText('${esc(t.path)}')`,{icon:'copy',disabled:virtual})+menuSep+
+      menuItem('Abrir en Fotos','openPhotosGallery()',{icon:'image',disabled:virtual})+menuItem('Copiar ruta',`copyPathText('${esc(t.path)}')`,{icon:'copy',disabled:virtual})+(virtual?'':bookmarkItem(t.path))+menuSep+
       menuItem('Guardar miniaturas en caché','toggleCacheFolder().catch(showAppError)',{checked:isFolderCached(),disabled:virtual})+
       menuItem('Limpiar historial de sesión','clearSession()',{icon:'clear'})+menuSep+
       menuItem('Propiedades',`showProps('${esc(t.path)}')`,{icon:'info',hint:'Alt+Entrar',disabled:virtual})+
@@ -607,7 +608,7 @@ function openBarMenu(kind,button){
   ctxDismissedAnchor=null;
   const m=document.getElementById('ctx');
   m.innerHTML=barMenuHtml(kind);m.setAttribute('role','menu');m.setAttribute('aria-label',button.getAttribute('aria-label')||'');
-  ctxAnchor=button;button.setAttribute('aria-expanded','true');
+  releaseCtxAnchor();ctxAnchor=button;button.setAttribute('aria-expanded','true');
   m.style.maxHeight='';m.style.display='block';
   const r=button.getBoundingClientRect();
   m.style.left=Math.max(4,Math.min(r.left,innerWidth-m.offsetWidth-4))+'px';
@@ -996,7 +997,8 @@ function editAddress(){
 // Sidebar folders: right-click menu and middle-click → new tab, like folders in the file list.
 function sbFolderAttrs(p){return ` oncontextmenu="showSbCtx(event,'${esc(p)}')" onauxclick="if(event.button===1){event.preventDefault();addTab('${esc(p)}')}"`;}
 // Show the shared #ctx menu at the pointer, kept fully inside the window.
-function placeCtx(m,ev){m.setAttribute('role','menu');m.style.maxHeight='';m.style.display='block';m.style.left=Math.max(4,Math.min(ev.clientX,innerWidth-m.offsetWidth-4))+'px';m.style.top=Math.max(4,Math.min(ev.clientY,innerHeight-m.offsetHeight-4))+'px';}
+function releaseCtxAnchor(){if(ctxAnchor){ctxAnchor.setAttribute('aria-expanded','false');ctxAnchor=null;}}
+function placeCtx(m,ev){releaseCtxAnchor();m.setAttribute('role','menu');m.style.maxHeight='';m.style.display='block';m.style.left=Math.max(4,Math.min(ev.clientX,innerWidth-m.offsetWidth-4))+'px';m.style.top=Math.max(4,Math.min(ev.clientY,innerHeight-m.offsetHeight-4))+'px';}
 const ctxHint=text=>`<span style="margin-left:auto;color:var(--t3)">${text}</span>`;
 function showSbCtx(ev,path,extra=''){
   ev.preventDefault();ev.stopPropagation();
@@ -1387,7 +1389,7 @@ function updStat(){
     if(count)s+=`   ·   ${count} ${count===1?'elemento seleccionado':'elementos seleccionados'}`;
     document.getElementById('status').textContent=s; return;
   }
-  const n=t.filtered.length;let s=`${n} ${n===1?'elemento':'elementos'}`;if(count){s+=`   ·   ${count} ${count===1?'elemento seleccionado':'elementos seleccionados'}`;const files=selection.filter(e=>!e.isDirectory);if(files.length)s+=`  ${fmt(files.reduce((sum,e)=>sum+(e.size||0),0))}`;}const space=spaceText(t.path);if(space)s+=`   ·   ${space}`;document.getElementById('status').textContent=s}
+  const n=t.filtered.length;let s=`${n} ${n===1?'elemento':'elementos'}`;if(count){s+=`   ·   ${count} ${count===1?'elemento seleccionado':'elementos seleccionados'}`;const files=selection.filter(e=>!e.isDirectory);if(files.length){const bytes=files.reduce((sum,e)=>sum+(e.size||0),0);s+=`  ${bytes?fmt(bytes):'0 B'}`;}}const space=spaceText(t.path);if(space)s+=`   ·   ${space}`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
 setInterval(async()=>{
@@ -1837,7 +1839,7 @@ function wirePane(pane){
       menuItem('Actualizar','refreshPane().catch(showAppError)',{icon:'refresh',hint:'F5'})+menuSep+
       menuItem('Pegar','pasteHere().catch(showAppError)',{icon:'paste',hint:'Ctrl+V'})+menuItem('Deshacer','FileTools.undo().catch(showAppError)',{icon:'undo',hint:'Ctrl+Z'})+menuSep+
       menuItem('Nueva carpeta','newFolder()',{icon:'folder',hint:'Ctrl+Mayús+N'})+menuItem('Seleccionar todo','selectAllEntries()',{icon:'selectAll',hint:'Ctrl+A'})+menuSep+
-      menuItem('Abrir terminal aquí',`openTerminalHere('${p}')`,{icon:'terminal',hint:'F4'})+menuItem('Copiar ruta',`copyPathText('${p}')`,{icon:'copy'})+menuSep+
+      menuItem('Abrir terminal aquí',`openTerminalHere('${p}')`,{icon:'terminal',hint:'F4'})+menuItem('Copiar ruta',`copyPathText('${p}')`,{icon:'copy'})+bookmarkItem(path)+menuSep+
       menuItem('Propiedades',`showProps('${p}')`,{icon:'info',hint:'Alt+Entrar'});
     placeCtx(menu,event);
     if(ctxFromKeyboard)menu.querySelector('button.ci')?.focus({preventScroll:true});
@@ -2003,6 +2005,7 @@ function compactCtxItems(path,isDir,isImage,isVideo){
     h+=pin?menuItem(pin.label,`NetworkView.pinPath('${p}',${pin.enable}).catch(showAppError)`,{icon:'pin',attrs:'data-pin-folder'})
       :menuItem(bm.favourites.includes(path)?'Quitar de Favoritos':'Agregar a Favoritos',`toggleSavedFolder('favourites','${p}').catch(showAppError)`,{icon:'star'});
   }
+  if(isDir)h+=bookmarkItem(path);
   h+=menuItem('Copiar ruta',`copyPathText('${p}')`,{icon:'copy'});
   h+=menuItem('Propiedades',`showProps('${p}')`,{icon:'info',hint:'Alt+Entrar'});
   return h;
@@ -2016,7 +2019,7 @@ function showCtx(ev,path,isDir,isImage,isVideo,full=!!ev?.shiftKey){
   if(full){m.innerHTML=fullCtxItems(path,isDir,isImage,isVideo);FileTools.context(m,path,isDir);}
   else{
     m.innerHTML=compactCtxItems(path,isDir,isImage,isVideo);FileTools.context(m,path,isDir);
-    const more=document.createElement('div');more.innerHTML=menuSep+menuItem('Mostrar más opciones','',{icon:'more',hint:'Mayús+F10'});
+    const more=document.createElement('div');more.innerHTML=menuSep+menuItem('Mostrar más opciones','',{icon:'more',hint:'Mayús+F10',attrs:'data-more-options'});
     more.querySelector('button').onclick=()=>showCtx({preventDefault(){},stopPropagation(){},clientX:parseFloat(m.style.left)||ev.clientX,clientY:parseFloat(m.style.top)||ev.clientY},path,isDir,isImage,isVideo,true);
     m.append(...more.childNodes);
   }
@@ -2027,7 +2030,7 @@ function showCtx(ev,path,isDir,isImage,isVideo,full=!!ev?.shiftKey){
 function hideCtx(){
   const m=document.getElementById('ctx'),hadFocus=!!m.contains?.(document.activeElement),anchor=ctxAnchor;
   m.style.display='none';
-  if(anchor){anchor.setAttribute('aria-expanded','false');ctxAnchor=null;}
+  releaseCtxAnchor();
   if(hadFocus)(anchor?.isConnected?anchor:focusedPane()?.el)?.focus?.({preventScroll:true});
 }
 // WebKit's own Atrás/Adelante/Recargar menu makes no sense in a file manager; keep it only for text fields.
@@ -2043,13 +2046,27 @@ document.addEventListener('mousedown',e=>{
 document.addEventListener('keydown',e=>{
   const m=document.getElementById('ctx');if(m.style.display!=='block')return;
   const items=[...m.querySelectorAll('button.ci:not(:disabled)')],i=items.indexOf(document.activeElement);
+  const inMenu=m.contains(document.activeElement),active=document.activeElement;
+  if(!inMenu&&(/^(input|textarea|select)$/i.test(active?.tagName)||active?.isContentEditable))return;
+  if(inMenu&&e.shiftKey&&e.key==='F10'){e.preventDefault();e.stopImmediatePropagation();m.querySelector('[data-more-options]')?.click();return;}
   if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();const anchor=ctxAnchor;hideCtx();anchor?.focus();return;}
   if(e.key==='Tab'){hideCtx();return;}
   const next={ArrowDown:i+1,ArrowUp:i<0?items.length-1:i-1,Home:0,End:items.length-1}[e.key];
-  if(next===undefined||!items.length)return;
+  if(next===undefined||!items.length){
+    // Shortcuts that only move the focus (search, address bar, fullscreen) close the menu and go through.
+    const k=e.key.toLowerCase(),moveFocus=(e.ctrlKey&&(k==='f'||k==='l'))||(e.altKey&&k==='d')||e.key==='F3'||e.key==='F11';
+    if(inMenu&&moveFocus)hideCtx();
+    else if(inMenu&&!['Enter',' '].includes(e.key)&&e.code!=='Space')e.stopImmediatePropagation();
+    return;
+  }
   e.preventDefault();e.stopImmediatePropagation();
   items[(next+items.length)%items.length].focus({preventScroll:true});
 },true);
+// Ctrl+F or Ctrl+L while a menu is open: the menu closes when a text field takes the focus.
+document.addEventListener('focusin',e=>{
+  const m=document.getElementById('ctx');
+  if(m.style.display==='block'&&!m.contains(e.target)&&e.target.matches?.('input,textarea,select,[contenteditable]'))hideCtx();
+});
 function renCtx(path){hideCtx();startRename(path).catch(showAppError);}
 // From the menu of a selected item, a multiple selection goes to the trash together (as in Windows).
 async function delCtx(path,selection=false){
@@ -2191,7 +2208,7 @@ document.addEventListener('keydown',e=>{
   if(e.altKey&&e.key==='Enter'){e.preventDefault();const entry=selectedEntries(ct())[0];showProps(entry?.path||ct().path);return;}
   if(e.ctrlKey&&e.key==='Tab'){e.preventDefault();const i=tabs.findIndex(tab=>tab.id===focusedPane()?.tabId);if(tabs.length>1)switchTab(tabs[(i+(e.shiftKey?-1:1)+tabs.length)%tabs.length].id);return;}
   if(e.ctrlKey&&e.shiftKey&&/^Digit[1-7]$/.test(e.code)){e.preventDefault();const view={Digit1:['grid','xl'],Digit2:['grid','lg'],Digit3:['grid','md'],Digit4:['grid','sm'],Digit5:['list'],Digit6:['list'],Digit7:['tiles']}[e.code];setView(...view);return;}
-  if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();openKeyboardContextMenu();return;}
+  if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();openKeyboardContextMenu(e.key==='F10');return;}
   if(e.key==='F12'){e.preventDefault();showDebugLog();return;}
   // Arrow-key navigation + Enter to open (Windows Explorer behaviour)
   if(!e.altKey&&!e.ctrlKey){
@@ -2208,13 +2225,13 @@ document.addEventListener('keydown',e=>{
 });
 // Menu key / Mayús+F10: the item menu for the focused file, otherwise the folder menu.
 let ctxFromKeyboard=false;
-function openKeyboardContextMenu(){
+function openKeyboardContextMenu(full=false){
   ctxFromKeyboard=true;
   const pane=focusedPane(),t=ct();if(!pane||!t)return;
   const path=t.cursor&&t.sel.has(t.cursor)?t.cursor:selectedEntries(t)[0]?.path;
   const tile=path&&visibleTile(pane,path);
   const r=(tile||pane.el).getBoundingClientRect();
-  (tile||pane.el).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+Math.min(40,r.width/2),clientY:r.top+Math.min(30,r.height/2)}));
+  (tile||pane.el).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+Math.min(40,r.width/2),clientY:r.top+Math.min(30,r.height/2),shiftKey:full}));
   ctxFromKeyboard=false;
 }
 let taBuf='', taTmr=null;

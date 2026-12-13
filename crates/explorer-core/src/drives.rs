@@ -205,6 +205,64 @@ fn mount_of<'a>(mounts: &'a [Mount], path: &str) -> Option<&'a Mount> {
 }
 
 /// Espacio libre del disco donde está una carpeta, para la barra de estado.
+#[derive(Debug, PartialEq)]
+enum Resolved {
+    Local(String),
+    Remote,
+}
+
+/// Resuelve enlaces simbólicos componente a componente con `lstat`/`readlink`.
+/// Antes de tocar cada componente comprueba si ya cae en un montaje remoto y se detiene:
+/// `canonicalize` o `statvfs` seguirían el enlace y podrían bloquearse con el servidor caído.
+fn resolve_locally(mounts: &[Mount], path: &str) -> Option<Resolved> {
+    use std::collections::VecDeque;
+    use std::path::{Component, PathBuf};
+    let parts = |p: &Path| -> VecDeque<String> {
+        p.components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => n.to_str().map(str::to_owned),
+                Component::ParentDir => Some("..".into()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut pending = parts(Path::new(path));
+    let mut current = PathBuf::from("/");
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(&part);
+        let text = next.to_str()?;
+        if mount_of(mounts, text).is_some_and(|m| remote(&m.filesystem)) {
+            return Some(Resolved::Remote);
+        }
+        let meta = std::fs::symlink_metadata(&next).ok()?;
+        if !meta.file_type().is_symlink() {
+            current = next;
+            continue;
+        }
+        hops += 1;
+        if hops > 40 {
+            return None;
+        }
+        let target = std::fs::read_link(&next).ok()?;
+        if target.is_absolute() {
+            current = PathBuf::from("/");
+        }
+        for part in parts(&target).into_iter().rev() {
+            pending.push_front(part);
+        }
+    }
+    let resolved = current.to_str()?.to_owned();
+    if mount_of(mounts, &resolved).is_some_and(|m| remote(&m.filesystem)) {
+        return Some(Resolved::Remote);
+    }
+    Some(Resolved::Local(resolved))
+}
+
 pub(crate) fn folder_space(path: &str) -> Result<Value, String> {
     if !path.starts_with('/') {
         return Ok(json!({"ok":0}));
@@ -212,13 +270,20 @@ pub(crate) fn folder_space(path: &str) -> Result<Value, String> {
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
         .map_err(|e| format!("No se pudieron leer los discos montados: {e}"))?;
     let mounts = parse_mountinfo(&mountinfo);
-    let Some(mount) = mount_of(&mounts, path) else {
+    // `~/NAS` puede ser un enlace a `/mnt/nas`: se resuelve antes de elegir el montaje,
+    // sin consultar nunca nada que ya esté dentro de un sistema remoto.
+    let resolved = match resolve_locally(&mounts, path) {
+        Some(Resolved::Local(resolved)) => resolved,
+        Some(Resolved::Remote) => return Ok(json!({"ok":0,"remote":true})),
+        None => return Ok(json!({"ok":0})),
+    };
+    let Some(mount) = mount_of(&mounts, &resolved) else {
         return Ok(json!({"ok":0}));
     };
     if remote(&mount.filesystem) {
         return Ok(json!({"ok":0,"remote":true}));
     }
-    Ok(match statvfs(path) {
+    Ok(match statvfs(&resolved) {
         Some((total, used, free)) if total > 0 => {
             json!({"ok":1,"total":total,"used":used,"free":free,"readOnly":mount.read_only})
         }
@@ -284,6 +349,36 @@ mod tests {
         assert_eq!(real["ok"], 1);
         assert!(real["total"].as_u64().unwrap() >= real["free"].as_u64().unwrap());
         assert_eq!(folder_space("relativo").unwrap()["ok"], 0);
+    }
+
+    #[test]
+    fn symlinks_into_remote_mounts_are_never_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::create_dir_all(format!("{root}/local/fotos")).unwrap();
+        std::fs::create_dir(format!("{root}/remoto")).unwrap();
+        std::os::unix::fs::symlink(format!("{root}/remoto"), format!("{root}/NAS")).unwrap();
+        std::os::unix::fs::symlink("local/fotos", format!("{root}/relativo")).unwrap();
+        std::os::unix::fs::symlink(format!("{root}/bucle"), format!("{root}/bucle")).unwrap();
+        let mounts = parse_mountinfo(&format!(
+            "1 0 8:2 / / rw - btrfs /dev/sda2 rw\n\
+             2 1 0:60 / {root}/remoto rw - fuse.sshfs david@host: rw\n"
+        ));
+        // El enlace lleva al montaje SSHFS: se detecta sin llamar a statvfs sobre él.
+        assert_eq!(
+            resolve_locally(&mounts, &format!("{root}/NAS/sub")),
+            Some(Resolved::Remote)
+        );
+        assert_eq!(
+            resolve_locally(&mounts, &format!("{root}/remoto")),
+            Some(Resolved::Remote)
+        );
+        assert_eq!(
+            resolve_locally(&mounts, &format!("{root}/relativo/../fotos")),
+            Some(Resolved::Local(format!("{root}/local/fotos")))
+        );
+        assert_eq!(resolve_locally(&mounts, &format!("{root}/bucle")), None);
+        assert_eq!(resolve_locally(&mounts, &format!("{root}/no-existe")), None);
     }
 
     fn of_fs(mounts: &[Mount], path: &str) -> String {

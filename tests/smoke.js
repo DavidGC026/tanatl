@@ -189,6 +189,16 @@
       details.click();await sleep(50);
       check('Ver → Detalles switches the view and closes the menu',ct().vm==='list'&&document.getElementById('ctx').style.display==='none'&&!!document.querySelector('#view-toggle button[aria-pressed="true"][aria-label="Detalles"]'));
       setVM(previousView);
+      focusedPane().el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:250,clientY:200}));
+      check('Folder background menu can add the current folder to Marcadores',[...document.querySelectorAll('#ctx .ci')].some(item=>/(Agregar a|Quitar de) Marcadores/.test(item.textContent)));
+      hideCtx();
+      const firstEntry=ct().filtered[0];
+      if(firstEntry){
+        ct().sel=new Set([firstEntry.path]);ct().cursor=firstEntry.path;syncSelectionCSS();
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));
+        check('Shift+F10 opens the full item menu',document.getElementById('ctx').style.display==='block'&&!document.querySelector('#ctx [data-more-options]')&&[...document.querySelectorAll('#ctx .ci')].some(item=>item.textContent.includes('Eliminar permanentemente')));
+        hideCtx();
+      }
     }
     QuickPreview.close();
     const selectPreview=name=>{const tile=[...focusedPane().el.querySelectorAll('[data-name]')].find(element=>element.dataset.name===name);if(!tile)throw Error('Missing preview tile: '+name);tile.click();};
