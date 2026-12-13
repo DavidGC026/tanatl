@@ -349,6 +349,14 @@ impl<C: FnMut() -> Result<(), String>, P: FnMut(usize, usize)> Walker<'_, '_, C,
             ));
         }
         if changed {
+            // A rename may leave size, link count and timestamps identical within
+            // a filesystem clock tick. Do not reuse a scan made in that window.
+            let stable = metadata
+                .modified()
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age >= Duration::from_secs(2));
+            let stamp = if stable { stamp.as_str() } else { "recheck" };
             self.tx.prepare_cached("INSERT INTO folders VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp")
                 .map_err(err)?.execute(params![relative, stamp]).map_err(err)?;
         }
@@ -472,6 +480,21 @@ mod tests {
         ] {
             fs::write(root.join(file), file).unwrap();
         }
+        // This fixture measures reuse of stable directories, regardless of timer resolution.
+        for path in [
+            "",
+            "quiet",
+            "change",
+            "change/nested",
+            "remove_%",
+            "remove_%/nested",
+            "replace",
+        ] {
+            File::open(root.join(path))
+                .unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        }
         let core = ExplorerCore::with_dirs(
             root.clone(),
             tmp.path().join("config"),
@@ -508,6 +531,36 @@ mod tests {
             json!(["quiet/unchanged"])
         );
         assert_eq!(call("indexSearch", "old")["paths"], json!([]));
+    }
+
+    #[test]
+    fn fresh_directory_is_rechecked_even_if_rename_preserves_mtime_and_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("folder");
+        fs::create_dir(&root).unwrap();
+        let core = ExplorerCore::with_dirs(
+            root.clone(),
+            tmp.path().join("cfg"),
+            tmp.path().join("cache"),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        fs::write(root.join("aa"), "test").unwrap();
+        let dir = File::open(&root).unwrap();
+        let stamp = std::time::SystemTime::now();
+        dir.set_modified(stamp).unwrap();
+        run(&core, "indexBuild", &root, "", &cancel).unwrap();
+        assert_eq!(
+            run(&core, "indexBuild", &root, "", &cancel).unwrap()["scannedDirectories"],
+            1
+        );
+        fs::rename(root.join("aa"), root.join("bb")).unwrap();
+        dir.set_modified(stamp).unwrap();
+        run(&core, "indexBuild", &root, "", &cancel).unwrap();
+        assert_eq!(
+            run(&core, "indexSearch", &root, "bb", &cancel).unwrap()["paths"],
+            json!(["bb"])
+        );
     }
 
     #[test]
