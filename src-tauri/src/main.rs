@@ -636,6 +636,14 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!(
+            "Tanatl {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            option_env!("TANATL_BUILD_COMMIT").unwrap_or("compilación local")
+        );
+        return;
+    }
     explorer_core::archive_worker();
     // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
     // ventana con su lanzador sin importar cómo se haya llamado el binario.

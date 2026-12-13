@@ -1,0 +1,4 @@
+# RUSTSEC-2024-0429. GTK 3 still selects glib 0.18.
+disallowed-methods = [
+  { path = "glib::Variant::array_iter_str", reason = "Usa get::<Vec<String>>() para evitar VariantStrIter en GLib 0.18" },
+]

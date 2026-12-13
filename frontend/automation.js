@@ -65,7 +65,7 @@ export async function show(ctx) {
   }
   if(result.rules.length) {
     ctx.body.append(el('h3','Reglas guardadas'));
-    const pending={resources:'En espera de recursos',transfer:'En espera de la transferencia',batch:'Lote pendiente'};
+    const pending={resources:'En espera de recursos. Pausa otras tareas para liberar capacidad',transfer:'En espera de la transferencia',batch:'Lote pendiente'};
     for(const entry of result.rules){
       const state=entry.enabled?(pending[entry.waiting]?pending[entry.waiting]+' · Reintento automático':'Activa'):'Desactivada';
       ctx.action(entry.rule.name+' · '+state,()=>edit(ctx,entry.rule,entry));
