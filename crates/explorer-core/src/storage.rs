@@ -8,6 +8,15 @@ use std::{
     path::Path,
 };
 
+// Attach the generation only to the IPC snapshot. The legacy file remains unchanged.
+pub(crate) fn locations(core: &ExplorerCore, epoch: u64) -> Result<Value, String> {
+    let mut current = load(&core.config_dir, "networks", json!({"locations":[]}))?;
+    if epoch != 0 {
+        current["epoch"] = json!(epoch);
+    }
+    Ok(current)
+}
+
 pub(crate) fn call(
     core: &ExplorerCore,
     method: &str,
@@ -22,7 +31,10 @@ pub(crate) fn call(
         return Some(Err("Utiliza el administrador de la herramienta".into()));
     }
     if matches!(method, "loadCfg" | "saveCfg")
-        && args.first().and_then(Value::as_str) == Some("network-servers")
+        && matches!(
+            args.first().and_then(Value::as_str),
+            Some("network-servers" | "network-removal")
+        )
     {
         return Some(Err("Usa las preferencias de equipos de Red.".into()));
     }
@@ -30,12 +42,12 @@ pub(crate) fn call(
         && args.first().and_then(Value::as_str) == Some("networks")
     {
         return Some((|| {
-            let _lock = crate::network_servers::registry_lock(core)?;
-            let current = load(&core.config_dir, "networks", json!({"locations":[]}))?;
+            let lock = crate::network_servers::registry_lock(core)?;
+            let current = locations(core, lock.epoch)?;
             if method == "loadCfg" {
                 return Ok(current);
             }
-            if args.get(2).is_some_and(|expected| expected != &current) {
+            if args.get(2) != Some(&current) {
                 return Err(
                     "Los accesos cambiaron en otra ventana. Actualiza Red y vuelve a intentarlo."
                         .into(),

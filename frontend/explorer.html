@@ -274,7 +274,7 @@ async function init(){
   [qp,settings,bm,sortPrefs,netLoc,memory]=await Promise.all([
     api.quickPaths(),api.loadCfg('settings',{theme:'dvg'}),
     api.loadCfg('bookmarks',{favourites:[],bookmarks:[]}),
-    api.loadCfg('sortprefs',{}),api.loadCfg('networks',{locations:[]}),api.memoryLoad()
+    api.loadCfg('sortprefs',{}),api.loadCfg('networks',{locations:[]}).catch(error=>{showAppError(error);return {locations:[],unavailable:true};}),api.memoryLoad()
   ]);
   await applyPerformance();
   if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];if(!netLoc.locations)netLoc.locations=[];

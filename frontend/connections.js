@@ -14,7 +14,7 @@ function choices(body,label,options,selected){
 }
 const tags=value=>value.split(',').map(s=>s.trim()).filter(Boolean);
 async function desktop(root,mode,args){return checked(await api.desktopTool(mode,root,args));}
-function edit(ctx,root,initial={},id){
+function edit(ctx,root,initial={},id,expectedEpoch){
   ctx.screen(id?'Editar conexión':'Crear conexión de sistema');
   const form=el('div',undefined,'file-tools-fields');ctx.body.append(form);
   const defaults={sftp:22,davs:443,nfs:2049};
@@ -31,7 +31,7 @@ function edit(ctx,root,initial={},id){
   if(id){for(const n of [protocol,host,port,user,remote])n.disabled=true;}
   ctx.action('Guardar perfil',async()=>{
     if(![name,host,port,remote,limit].every(n=>n.reportValidity()))return;
-    await desktop(root,'connectionSave',{existingId:id,name:name.value,protocol:protocol.value,host:host.value,port:port.valueAsNumber,
+    await desktop(root,'connectionSave',{expectedEpoch,existingId:id,name:name.value,protocol:protocol.value,host:host.value,port:port.valueAsNumber,
       user:protocol.value==='nfs'?'':user.value,remotePath:remote.value,tags:tags(labels.value),favorite:fav.checked,
       reconnect:retry.checked,limitKib:limit.valueAsNumber,tailnet:initial.tailnet||null});
     await show(ctx,root);
@@ -47,13 +47,13 @@ async function details(ctx,root,server,peer){
   const linked=peer?.id||server.tailnet;
   const bind=linked?field(ctx.body,'Asociar con el dispositivo de Tailscale',true,'checkbox'):null;
   ctx.action('Guardar preferencias',async()=>{
-    checked(await api.netServerDetails(server.id,{tags:tags(labels.value),favorite:fav.checked,tailnet:bind?.checked?linked:null}));await show(ctx,root);
+    checked(await api.netServerDetails(server.id,{expectedEpoch:server.expectedEpoch,tags:tags(labels.value),favorite:fav.checked,tailnet:bind?.checked?linked:null}));await show(ctx,root);
   });
   ctx.action('Eliminar conexión guardada',async()=>{if(await NetworkView.removeServer(server))await show(ctx,root);});
   ctx.action('Abrir acceso guardado',()=>showServerDialog(server));
   ctx.action('Volver a Conexiones',()=>show(ctx,root));
 }
-async function tailnet(ctx,root,servers,systems){
+async function tailnet(ctx,root,servers,systems,epoch){
   ctx.screen('Dispositivos de Tailscale');const active=ctx.current();
   ctx.action('Volver a Conexiones',()=>show(ctx,root));
   const r=await ctx.startTask(id=>api.analyzeFiles(id,'tailnet',root,{action:'list'}));
@@ -70,14 +70,14 @@ async function tailnet(ctx,root,servers,systems){
       if(p?.reachable&&active())box.append(el('p','El equipo respondió a Tailscale.'));
     }));
     for(const type of ['smb','sshfs'])box.append(button('Configurar '+type.toUpperCase(),()=>showServerDialog(null,null,null,{type,name:peer.name,host:ip,tailnet:peer.id})));
-    box.append(button('Crear perfil SFTP',()=>edit(ctx,root,{name:peer.name,host:ip,tailnet:peer.id,protocol:'sftp'})));
+    box.append(button('Crear perfil SFTP',()=>edit(ctx,root,{name:peer.name,host:ip,tailnet:peer.id,protocol:'sftp'},undefined,epoch)));
     if(servers.length){
       const select=choices(box,'Acceso existente',servers.map(s=>[s.id,s.name]),servers[0].id);
       box.append(button('Asociar dispositivo',()=>details(ctx,root,servers.find(s=>s.id===select.value),peer)));
     }
     if(systems.length){
       const select=choices(box,'Perfil de sistema existente',systems.map(s=>[s.id,s.profile.name]),systems[0].id);
-      box.append(button('Asociar con el perfil',()=>{const target=systems.find(s=>s.id===select.value);edit(ctx,root,{...target.profile,tailnet:peer.id},target.id);}));
+      box.append(button('Asociar con el perfil',()=>{const target=systems.find(s=>s.id===select.value);edit(ctx,root,{...target.profile,tailnet:peer.id},target.id,epoch);}));
     }
   }
 }
@@ -85,10 +85,10 @@ export async function show(ctx,root){
   ctx.screen('Administrador de conexiones');ctx.refreshConnections(()=>show(ctx,root));const active=ctx.current();
   const [servers,system,mounts,queue]=await Promise.all([api.netServers(),desktop(root,'connectionList'),api.netStatus(),api.transferList()]);
   if(!active())return;checked(servers);checked(queue);
-  const entries=servers.servers.slice().sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name));
+  const entries=servers.servers.map(s=>({...s,expectedEpoch:servers.epoch})).sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.name.localeCompare(b.name));
   ctx.action('Añadir equipo SMB o SSHFS',()=>showServerDialog());
-  ctx.action('Crear perfil SFTP, NFS o WebDAV',()=>edit(ctx,root));
-  ctx.action('Consultar dispositivos de Tailscale',()=>tailnet(ctx,root,entries,system.profiles));
+  ctx.action('Crear perfil SFTP, NFS o WebDAV',()=>edit(ctx,root,{},undefined,system.epoch));
+  ctx.action('Consultar dispositivos de Tailscale',()=>tailnet(ctx,root,entries,system.profiles,system.epoch));
   ctx.action('Google Drive, Nextcloud y rclone',async()=>{
     if(!CloudSync.enabled){await CloudSync.openSettings();return;}
     await ctx.openFolder(NetworkView.root);await NetworkView.section(focusedPane(),'Nube');
@@ -105,10 +105,10 @@ export async function show(ctx,root){
     line.append(el('p',p.host+':'+p.port+' · '+p.remotePath),el('p',p.tags.join(', ')));
     const connected=mounts.ok&&mountPath&&mounts.mounts.some(m=>m.type===p.protocol&&String(m.host||'').toLowerCase()===p.host.toLowerCase()&&Number(m.port)===p.port&&(!p.user||m.user===p.user)&&(m.path===mountPath||mountPath.startsWith(m.path+'/')));
     line.append(el('p',connected?'Montada · '+mountPath:mounts.ok?'Sin montaje activo':'Estado de montaje pendiente'));
-    line.append(button('Conectar y abrir',async()=>{const r=await ctx.startTask(n=>api.analyzeFiles(n,'connectionMount',root,{id}));if(active()&&r?.path)await ctx.openFolder(r.path);}),
-      button('Editar perfil',()=>edit(ctx,root,p,id)),button('Eliminar conexión guardada',async()=>{
+    line.append(button('Conectar y abrir',async()=>{const r=await ctx.startTask(n=>api.analyzeFiles(n,'connectionMount',root,{id,expectedEpoch:system.epoch}));if(active()&&r?.path)await ctx.openFolder(r.path);}),
+      button('Editar perfil',()=>edit(ctx,root,p,id,system.epoch)),button('Eliminar conexión guardada',async()=>{
         if(!await uiConfirm('¿Quitar el perfil '+p.name+'? El montaje seguirá disponible.',{title:'Eliminar conexión guardada'}))return;
-        await desktop(root,'connectionRemove',{id});await show(ctx,root);
+        await desktop(root,'connectionRemove',{id,expectedEpoch:system.epoch});await show(ctx,root);
       }));
   }
   const live=section(ctx,'Montajes activos');

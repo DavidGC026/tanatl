@@ -232,6 +232,16 @@ pub fn profile_task(
     if book["version"] != 1 {
         return Err("Versión de perfiles no admitida".into());
     }
+    let epoch = book
+        .get("epoch")
+        .map_or(Some(0), Value::as_u64)
+        .ok_or("Revisión de conexiones incorrecta")?;
+    if args["expectedEpoch"]
+        .as_u64()
+        .is_some_and(|old| old != epoch)
+    {
+        return Err("El perfil cambió durante la operación.".into());
+    }
     let rows = book["profiles"]
         .as_array_mut()
         .ok_or("Catálogo de conexiones dañado")?;
@@ -246,7 +256,7 @@ pub fn profile_task(
             }
             profiles.push(json!({"id":id,"profile":profile,"mountPath":row["mountPath"].as_str()}));
         }
-        return Ok(json!({"ok":1,"profiles":profiles}));
+        return Ok(json!({"ok":1,"profiles":profiles,"epoch":epoch}));
     }
     if !core.transfers.available() {
         return Err("Otra instancia administra las conexiones".into());
@@ -256,6 +266,7 @@ pub fn profile_task(
             let mut data = args.clone();
             if let Some(obj) = data.as_object_mut() {
                 obj.remove("existingId");
+                obj.remove("expectedEpoch");
             }
             data
         })
@@ -290,6 +301,9 @@ pub fn profile_task(
         .ok_or("El perfil ya no existe")?;
     if method == "connectionRemove" {
         rows.retain(|row| row["id"] != id);
+        book["epoch"] = json!(epoch
+            .checked_add(1)
+            .ok_or("Revisión de conexiones agotada")?);
         return crate::storage::save(&core.config_dir, STORE, &book);
     }
     let spec = rows[i]["profile"].clone();
@@ -306,9 +320,10 @@ pub fn profile_task(
             return Err("Conexión cancelada".into());
         }
         let current = crate::storage::load(&core.config_dir, STORE, Value::Null)?;
-        if !current["profiles"]
-            .as_array()
-            .is_some_and(|rs| rs.iter().any(|r| r["id"] == id && r["profile"] == spec))
+        if current["epoch"].as_u64().unwrap_or_default() != epoch
+            || !current["profiles"]
+                .as_array()
+                .is_some_and(|rs| rs.iter().any(|r| r["id"] == id && r["profile"] == spec))
         {
             return Err("Cambió el perfil durante la conexión".into());
         }
@@ -335,6 +350,9 @@ pub fn profile_task(
     };
     let _lock = core.tool_preferences.lock().unwrap();
     let mut book = crate::storage::load(&core.config_dir, STORE, Value::Null)?;
+    if book["epoch"].as_u64().unwrap_or_default() != epoch {
+        return Err("El perfil cambió durante la conexión".into());
+    }
     if let Some(entry) = book["profiles"].as_array_mut().and_then(|rows| {
         rows.iter_mut()
             .find(|r| r["id"] == id && r["profile"] == spec)

@@ -4,7 +4,7 @@ const NetworkView=(()=>{
   const root='tanatl:red';
   const policies={manual:'Manual',open:'Al abrir el equipo',login:'Al iniciar mi sesión'};
   const listings=new Map();
-  let servers=[],keys=[],reloadVersion=0;
+  let servers=[],keys=[],reloadVersion=0,epoch=0;
   const route=id=>root+'/'+id;
   const isPage=path=>typeof path==='string'&&(path===root||path.startsWith(root+'/'));
   const serverAt=path=>servers.find(s=>route(s.id)===path);
@@ -23,7 +23,9 @@ const NetworkView=(()=>{
   function checked(r){if(!r?.ok)throw Error(r?.error||'La operación de red no se pudo completar.');return r;}
   function redraw(){for(const pane of panes){if(isPage(tabOfPane(pane)?.path))paint(pane);}if(ct())renderSB();}
   async function reload(){
-    const gen=++reloadVersion,r=checked(await api.netServers());if(gen!==reloadVersion)return;servers=r.servers;
+    const gen=++reloadVersion,r=checked(await api.netServers());if(gen!==reloadVersion)return;
+    epoch=r.epoch??0;servers=r.servers.map(s=>({...s,expectedEpoch:epoch}));
+    if(r.warnings?.length)uiAlert(r.warnings.join('\n'));
     const ids=new Set(servers.map(s=>s.id));
     for(const id of listings.keys())if(!ids.has(id))listings.delete(id);
     let routesChanged=false;
@@ -75,7 +77,7 @@ const NetworkView=(()=>{
   const samePin=(a,b)=>a.share===b.share&&a.parts.length===b.parts.length&&a.parts.every((p,i)=>p===b.parts[i]);
   const pinned=(server,pin)=>(server.pins||[]).some(p=>samePin(p,pin));
   async function setPin(server,pin,enabled){
-    checked(await api.netPinSet(server.id,pin,enabled));await reload();
+    checked(await api.netPinSet(server.id,pin,enabled,{expectedEpoch:server.expectedEpoch}));await reload();
   }
   async function pinPath(path,enabled=true){
     const folder=folderAt(path);
@@ -89,7 +91,7 @@ const NetworkView=(()=>{
     return {enable,label:enable?'Anclar a Favoritos':'Desanclar de Favoritos'};
   }
   async function withFolder(server,pin,action,allowPrompt=true){
-    const result=await api.netFolderOpen(server.id,pin);
+    const result=await api.netFolderOpen(server.id,pin,{expectedEpoch:server.expectedEpoch});
     if(!result?.ok&&allowPrompt&&['auth','denied','wallet','hostkey'].includes(result?.code)){
       if(document.querySelector('.network-modal'))throw Error('Termina la conexión pendiente antes de iniciar otra.');
       await showServerDialog(server,()=>withFolder(server,pin,action,false));return;
@@ -164,7 +166,7 @@ const NetworkView=(()=>{
     const saved=savedEndpoint(loc);
     const share=loc.share;
     const result=saved
-      ?await api.netServerOpen(saved.id,share)
+      ?await api.netServerOpen(saved.id,share,{expectedEpoch:saved.expectedEpoch})
       :(share&&loc.user?{code:'auth'}:await api.netMount(loc));
     if(result?.ok)return action(result);
     if(!['auth','account','pwexpired','denied','hostkey','wallet'].includes(result?.code))
@@ -179,7 +181,7 @@ const NetworkView=(()=>{
   async function removeServer(s){
     const message='Se eliminarán el perfil «'+s.name+'», sus accesos, favoritos y el inicio automático. Los montajes seguirán disponibles. Para desmontarlos, usa Desconectar.';
     if(!await uiConfirm(message,{title:removeLabel,acceptLabel:'Eliminar'}))return false;
-    const result=checked(await api.netServerRemove(s.id));
+    const result=checked(await api.netServerRemove(s.id,{expectedEpoch:s.expectedEpoch}));
     await Promise.all([reload(),reloadLocations()]);
     if(result.warnings?.length)await uiAlert(result.warnings.join('\n'));
     return true;
@@ -225,7 +227,7 @@ const NetworkView=(()=>{
     const active=()=>panes.includes(pane)&&tabOfPane(pane)===t&&t.path===path&&t.networkTicket===ticket&&servers.some(server=>server.id===s.id);
     t.networkBusy=share?'Abriendo '+share+'…':'Conectando con '+s.name+'…';paint(pane);
     try{
-      const r=await api.netServerOpen(s.id,share||null);
+      const r=await api.netServerOpen(s.id,share||null,{expectedEpoch:s.expectedEpoch});
       if(!active())return;
       if(!r?.ok){
         t.networkNotice=r?.error||'No se pudo conectar.';t.networkRetry=s.id;
@@ -265,13 +267,13 @@ const NetworkView=(()=>{
     const d=panel(parent,s.name,'Equipo guardado','server'),list=node('dl');
     field(list,'Servidor',s.host+' · '+s.port);field(list,'Protocolo',s.type==='smb'?'SMB':'SSHFS');field(list,'Acceso',s.wallet?'Llavero del escritorio':s.identity||s.user||'Invitado');d.append(list);
     const label=node('label','','Montaje');const select=node('select');label.append(select);for(const [v,n] of Object.entries(policies)){const o=node('option','',n);o.value=v;o.selected=v===s.policy;select.append(o);}d.append(label);
-    select.onchange=async()=>{try{checked(await api.netServerPolicy(s.id,select.value));await reload();}catch(e){select.value=s.policy;showAppError(e);}};
+    select.onchange=async()=>{try{checked(await api.netServerPolicy(s.id,select.value,{expectedEpoch:s.expectedEpoch}));await reload();}catch(e){select.value=s.policy;showAppError(e);}};
     const at=tabOfPane(pane).path===route(s.id);
     const action=at&&s.type==='smb'&&listings.has(s.id)?'Actualizar carpetas':at?'Conectar equipo':'Abrir equipo';
     d.append(button(action,()=>at?connect(pane,s):enter(pane,s),'nr-primary'));
     const more=node('details','nr-manage');more.append(node('summary','','Gestionar acceso'),button('Editar acceso',()=>showServerDialog(s)));d.append(more);
     if(s.type==='sshfs')addDisconnect(more,{...s,share:'/'});
-    if(s.wallet)more.append(button('Olvidar contraseña',async()=>{if(await uiConfirm('¿Quitar del llavero la contraseña de '+s.name+'?')){checked(await api.netServerForget(s.id));listings.delete(s.id);await reload();}}));
+    if(s.wallet)more.append(button('Olvidar contraseña',async()=>{if(await uiConfirm('¿Quitar del llavero la contraseña de '+s.name+'?')){checked(await api.netServerForget(s.id,{expectedEpoch:s.expectedEpoch}));listings.delete(s.id);await reload();}}));
     d.append(button(removeLabel,()=>removeServer(s)));
   }
   function card(grid,t,pane,key,name,caption,symbol,open,loc){
@@ -322,7 +324,7 @@ const NetworkView=(()=>{
         d.append(button(enabled?'Desanclar de Favoritos':'Anclar a Favoritos',()=>setPin(owner,pin,!enabled)));
       }
       if(owner&&!s)d.append(button('Quitar acceso reciente',async()=>{
-        checked(await api.netRecentRemove(owner.id,item.loc.share));await reload();
+        checked(await api.netRecentRemove(owner.id,item.loc.share,{expectedEpoch:owner.expectedEpoch}));await reload();
       }));
       if(!owner&&item.loc)d.append(button(removeLabel,()=>rmNet(netLoc.locations.indexOf(item.loc))));
       if(item.loc)addDisconnect(d,item.loc);return;
@@ -374,13 +376,13 @@ const NetworkView=(()=>{
   function refreshBadges(){
     for(const badge of document.querySelectorAll('.nr-card .nr-state'))badge.refreshState();
   }
-  return {redraw,removeServer,root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
+  return {get epoch(){return epoch;},redraw,removeServer,root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
 })();
 
 async function showServerDialog(saved=null,onConnected=null,legacy=null,seed=null){
   const pane=focusedPane(),tab=tabOfPane(pane);
   showNetDlg(saved||legacy||seed);
-  const context=serverDialog={locations:netLoc,saved,pane,tab,origin:tab.path,onConnected,legacy,seed};
+  const context=serverDialog={epoch:saved?.expectedEpoch??NetworkView.epoch,locations:netLoc,saved,pane,tab,origin:tab.path,onConnected,legacy,seed};
   document.getElementById('network-title').lastChild.textContent=saved?' Editar acceso al equipo':' Conectar un equipo';
   document.querySelector('.network-modal > p').textContent=legacy
     ?'Conecta la carpeta «'+(legacy.share||legacy.name)+'». Puedes guardar su contraseña en el llavero.'
@@ -422,12 +424,12 @@ function connectServerDialog(){
     netMsg(context.legacy?'Conectando la carpeta…':'Abriendo la raíz del equipo…');
     try{
       const reuse=saved&&!loc.pass&&networkIdentity(saved)===networkIdentity(loc)&&saved.identity===loc.identity;
-      const result=reuse?await api.netServerOpen(saved.id,ssh?null:share):await runNetworkRequest(share?'netMount':'netEnumShares',loc,valid);
+      const result=reuse?await api.netServerOpen(saved.id,ssh?null:share,{expectedEpoch:saved.expectedEpoch}):await runNetworkRequest(share?'netMount':'netEnumShares',loc,valid);
       if(!valid())return;
       if(!result?.ok)return showNetFail(result);
       if(loc.wallet&&loc.pass)netMsg('Guardando la contraseña en el llavero del escritorio…');
       if(context.seed?.tailnet)loc.tailnet=context.seed.tailnet;
-      const r=await api.netServerSave(loc,saved?.id||null,context.legacy?context.locations:null);if(!valid())return;if(!r?.ok)return showNetFail(r);
+      const r=await api.netServerSave(loc,saved?.id||null,context.legacy?context.locations:null,{expectedEpoch:context.epoch});if(!valid())return;if(!r?.ok)return showNetFail(r);
       if(!context.legacy)NetworkView.rememberResult(r.server,result);
       await NetworkView.reload();if(!valid())return;clsMod();
       if(context.onConnected){await context.onConnected(result).catch(showAppError);return;}
@@ -451,7 +453,7 @@ async function reloadLocations(){
   NetworkView.redraw();
 }
 async function saveLocations(previous,locations){
-  const next={locations};
+  const next={...previous,locations};
   const result=await api.saveCfg('networks',next,previous);
   if(!result?.ok){
     await reloadLocations();

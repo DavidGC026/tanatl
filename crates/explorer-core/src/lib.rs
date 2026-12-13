@@ -85,7 +85,7 @@ impl ExplorerCore {
         if let Ok(settings) = storage::load(&config, "settings", Value::Null) {
             resources.configure(&settings);
         }
-        Ok(Self {
+        let core = Self {
             resources,
             git: Default::default(),
             settings_write: Default::default(),
@@ -103,7 +103,13 @@ impl ExplorerCore {
             transfers,
             network_lifecycle: Mutex::new(()),
             history,
-        })
+        };
+        // Leave unrelated local folders usable even if a full disk postpones recovery.
+        // Every network entry point retries under the same interprocess lock.
+        if core.config_dir.join("network-removal.json").exists() {
+            drop(network_servers::registry_lock(&core));
+        }
+        Ok(core)
     }
 
     pub fn mount_network_at_login(&self) -> Result<(), String> {
