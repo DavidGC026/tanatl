@@ -206,6 +206,7 @@ async function applyPerformance(path=ct()?.path||qp.home){
   resizeUrlCache(thumbCache,perf.cache*22,perf.cache*1024*1024);
   document.body.classList.toggle('light-motion',policy.limited || policy.effective==='light');
   if(repaint)for(const pane of panes)if(!pane.loading)buildContent(pane);
+  return policy;
 }
 
 // ══════════════ SPLIT VIEW — 1 or 2 panes sharing the tab pool ══════════════
@@ -811,8 +812,12 @@ async function loadDirInto(pane){
 
   t.entries=r.entries;
   loadFolderSpace(dir);
-  if(pane===focusedPane())applyPerformance(dir).then(()=>{
-    if(!stale())return refreshExistingIndex(pane,dir,null);
+  // Keep the first page small. Only batch subsequent reads on known fast local disks.
+  let batchSize=500;
+  if(pane===focusedPane())applyPerformance(dir).then(policy=>{
+    if(stale())return;
+    if(r.total>=10000&&!policy?.limited&&policy?.effective!=='light'&&['ssd','nvme'].includes(policy?.storageType))batchSize=2000;
+    return refreshExistingIndex(pane,dir,null);
   }).catch(showAppError);
 
   if(r.hasMore){
@@ -821,12 +826,13 @@ async function loadDirInto(pane){
     const loadMore=async()=>{
       if(stale())return;
       try{
-        const r2=await api.readdirPaged(dir,offset,500,false,r.snapshot,showHidden());
+        const count=batchSize;
+        const r2=await api.readdirPaged(dir,offset,count,false,r.snapshot,showHidden());
         if(stale())return;
         if(r2.expired){await loadDirInto(pane);return;}
         if(!r2.ok)throw Error(r2.error);
         t.entries.push(...r2.entries);
-        offset+=500;
+        offset+=count;
         if(r2.hasMore){setTimeout(loadMore,0);return;}
         sortEnt(t);filterEnt(pane);
       }catch(error){if(!stale())showAppError(error);}
