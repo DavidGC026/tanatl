@@ -18,6 +18,7 @@ mod history;
 pub mod intelligence;
 mod local_command;
 pub mod media;
+mod mount_activity;
 mod network;
 mod network_keys;
 mod network_servers;
@@ -62,6 +63,7 @@ pub struct ExplorerCore {
     transfers: transfers::TransferManager,
     // Admission and unmount share this lock so an idle mount cannot become busy mid-unmount.
     network_lifecycle: Mutex<()>,
+    activity: mount_activity::Activity,
     history: Arc<history::History>,
 }
 
@@ -103,6 +105,7 @@ impl ExplorerCore {
             cloud: Default::default(),
             transfers,
             network_lifecycle: Mutex::new(()),
+            activity: Default::default(),
             history,
         };
         // Leave unrelated local folders usable even if a full disk postpones recovery.
@@ -283,9 +286,9 @@ impl ExplorerCore {
                 .and_then(Value::as_str)
                 .filter(|path| !path.is_empty() && !path.contains('\0'))
                 .ok_or("La ruta de red no es válida.")?;
-            if self.transfers.uses_path(std::path::Path::new(path)) {
+            if self.mount_busy(std::path::Path::new(path)) {
                 return Ok(
-                    json!({"ok":0,"code":"busy","error":"Esta carpeta está en uso por una transferencia. Espera a que termine o cancélala antes de desconectar."}),
+                    json!({"ok":0,"code":"busy","error":"Esta carpeta está en uso por una transferencia o herramienta. Espera a que termine o cancélala antes de desconectar."}),
                 );
             }
             return Ok(

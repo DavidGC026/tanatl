@@ -340,32 +340,52 @@ fn open(
     } else if s.kind == "smb" && !s.user.is_empty() {
         return Ok(json!({"ok":0,"code":"auth","error":"Introduce la contraseña de este equipo."}));
     }
-    let current = {
-        let guard = registry_lock(core)?;
-        if guard.epoch != epoch {
-            return Err("El equipo cambió durante la conexión.".into());
-        }
-        get(core, &s.id)?
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let valid = || {
+        let Ok(guard) = registry_lock(core) else {
+            return false;
+        };
+        !stop.load(std::sync::atomic::Ordering::Acquire)
+            && guard.epoch == epoch
+            && get(core, &s.id).is_ok_and(|p| {
+                p.identity == s.identity
+                    && p.wallet == s.wallet
+                    && p.generation == s.generation
+                    && (!quiet || p.policy == "login")
+            })
     };
-    if quiet && current.policy != "login" {
-        return Err("Se desactivó el inicio automático.".into());
+    core.activity.register(&s.id, &stop);
+    if !valid() {
+        return Err("El equipo cambió durante la conexión.".into());
     }
     if s.kind == "sshfs" {
         loc["share"] = json!("/");
-        return sshfs::call(core, "netMount", &[loc]).unwrap();
+        let result = sshfs::controlled(core, "netMount", &[loc], &|_| valid()).unwrap()?;
+        if result["code"] == "cancelled" {
+            return Err(result["error"]
+                .as_str()
+                .unwrap_or("Conexión cancelada")
+                .to_owned());
+        }
+        return Ok(result);
     }
     if let Some(name) = share {
         loc["share"] = json!(name);
     }
-    network::call(
+    let result = network::controlled(
         if share.is_some() {
             "netMount"
         } else {
             "netEnumShares"
         },
         &[loc],
+        Some(stop.clone()),
     )
-    .unwrap()
+    .unwrap()?;
+    if !valid() {
+        return Err("Cambió el perfil. Si GVfs terminó la conexión compartida, seguirá visible en Red como montaje del sistema.".into());
+    }
+    Ok(result)
 }
 fn get(core: &ExplorerCore, id: &str) -> Result<Server, String> {
     read(core)?

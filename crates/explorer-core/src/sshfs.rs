@@ -32,6 +32,15 @@ pub(crate) fn call(
     method: &str,
     args: &[Value],
 ) -> Option<Result<Value, String>> {
+    controlled(core, method, args, &|_| true)
+}
+
+pub(crate) fn controlled(
+    core: &ExplorerCore,
+    method: &str,
+    args: &[Value],
+    valid: &dyn Fn(Option<&Path>) -> bool,
+) -> Option<Result<Value, String>> {
     if !matches!(
         method,
         "netMount" | "netEnumShares" | "netProbe" | "netTrustHost"
@@ -65,7 +74,7 @@ pub(crate) fn call(
         if method == "netEnumShares" {
             enumerate(core, &directory, &loc, &key)
         } else {
-            mount(core, &directory, &loc, &key)
+            mount(core, &directory, &loc, &key, valid)
         }
     })();
     Some(Ok(result.unwrap_or_else(|error| error)))
@@ -283,18 +292,49 @@ fn mounts_root(core: &ExplorerCore) -> Result<PathBuf, Value> {
     private_dir(&root).map_err(|_| failure("config"))?;
     Ok(root)
 }
+fn obsolete(active: bool) -> Value {
+    let msg = if active {
+        "El perfil cambió. El montaje sigue activo en Red como recurso del sistema. Desconéctalo cuando esté libre."
+    } else {
+        "El perfil cambió. Se canceló la conexión."
+    };
+    json!({"ok":0,"code":"cancelled","error":msg,"active":active})
+}
+
+// Only the submitting job knows this nonce. Never detach the filesystem
+// forcibly when a client has already opened a file on it.
+fn retire(core: &ExplorerCore, path: &Path, source: &str, mut running: Running) -> bool {
+    let _guard = core.network_lifecycle.lock().unwrap();
+    if !core.mount_busy(path) && mounted(path, source) && unmount(path) && !any_mount_at(path) {
+        running.stop();
+        true
+    } else {
+        running.detach();
+        false
+    }
+}
+
 fn mount(
     core: &ExplorerCore,
     directory: &Path,
     loc: &Location,
     key: &trust::HostKey,
+    valid: &dyn Fn(Option<&Path>) -> bool,
 ) -> Result<Value, Value> {
     let _lock = MOUNT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = mounts_root(core)?;
+    let gate = private_file(&directory.join("mount.lock")).map_err(|_| failure("config"))?;
+    gate.lock().map_err(|_| failure("config"))?;
+    if !valid(None) {
+        return Err(obsolete(false));
+    }
     let id = loc.id();
     let path = root.join(&id);
     let source = format!("fluent-sshfs-{id}");
-    if mounted(&path, &source) {
+    if let Some((_, existing)) = mount_entries()
+        .into_iter()
+        .find(|(p, n)| p == &path && (n == &source || n.starts_with(&format!("{source}."))))
+    {
         if Running::spawn(
             Command::new("stat").args(["--format=%F", "--"]).arg(&path),
             None,
@@ -302,7 +342,10 @@ fn mount(
         .and_then(|process| process.finish(Duration::from_secs(3)))
         .is_ok()
         {
-            return Ok(mount_result(loc, &path));
+            if !valid(Some(&path)) {
+                return Err(obsolete(true));
+            }
+            return Ok(mount_result(loc, &path, &existing));
         }
         // A failed health check never authorizes removing an existing mount.
         return Err(failure("fuse"));
@@ -314,6 +357,11 @@ fn mount(
         return Err(failure("limit"));
     }
     private_dir(&path).map_err(|_| failure("config"))?;
+    let mut nonce = [0u8; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut nonce))
+        .map_err(|_| failure("config"))?;
+    let source = format!("{source}.{:032x}", u128::from_le_bytes(nonce));
     let running = start(core, directory, loc, key, &path, &source)?;
     let metadata = json!({"path":path,"mountPath":path,"type":"sshfs","host":loc.host,"port":loc.port,"user":loc.user,"share":loc.remote,"name":format!("{} — {}", loc.host, loc.remote)});
     let metadata_file = root.join(format!("{id}.json"));
@@ -326,15 +374,16 @@ fn mount(
         Ok(())
     })();
     if persist.is_err() {
-        let mut running = running;
-        let _ = unmount(&path);
-        running.stop();
+        retire(core, &path, &source, running);
         return Err(failure("config"));
     }
+    if !valid(Some(&path)) {
+        return Err(obsolete(!retire(core, &path, &source, running)));
+    }
     running.detach();
-    Ok(mount_result(loc, &path))
+    Ok(mount_result(loc, &path, &source))
 }
-fn mount_result(loc: &Location, path: &Path) -> Value {
+fn mount_result(loc: &Location, path: &Path, source: &str) -> Value {
     let mut uri = url::Url::parse("sshfs://localhost").unwrap();
     let _ = uri.set_host(Some(&loc.host));
     let _ = uri.set_port(Some(loc.port));
@@ -343,7 +392,7 @@ fn mount_result(loc: &Location, path: &Path) -> Value {
     compat::describe(
         json!({"ok":1,"type":"sshfs","mountPath":path,"uri":uri.to_string()}),
         path,
-        &format!("fluent-sshfs-{}", loc.id()),
+        source,
     )
 }
 
@@ -407,7 +456,11 @@ fn enumerate(
     )
     .and_then(|process| process.finish(TIMEOUT));
     let unmounted = unmount(temporary.path());
-    running.stop();
+    if unmounted {
+        running.stop();
+    } else {
+        running.detach();
+    }
     if !unmounted {
         return Err(failure("fuse"));
     }
@@ -553,31 +606,46 @@ fn start(
             }
             thread::sleep(Duration::from_millis(30));
             let code = process::classify(&running.bytes());
-            let _ = unmount(path);
-            running.stop();
+            if mounted(path, source) {
+                retire(core, path, source, running);
+            } else {
+                running.stop();
+            }
             return Err(failure(&code));
         }
         if running.overflowed() {
-            running.stop();
-            let _ = unmount(path);
+            if mounted(path, source) {
+                retire(core, path, source, running);
+            } else {
+                running.stop();
+            }
             return Err(failure("limit"));
         }
         match running.poll() {
             Ok(Some(_)) => {
                 thread::sleep(Duration::from_millis(20));
                 let code = process::classify(&running.bytes());
-                running.stop();
-                let _ = unmount(path);
+                if mounted(path, source) {
+                    retire(core, path, source, running);
+                } else {
+                    running.stop();
+                }
                 return Err(failure(&code));
             }
             Err(_) => {
-                running.stop();
-                let _ = unmount(path);
+                if mounted(path, source) {
+                    retire(core, path, source, running);
+                } else {
+                    running.stop();
+                }
                 return Err(failure("offline"));
             }
             _ if Instant::now() >= deadline => {
-                let _ = unmount(path);
-                running.stop();
+                if mounted(path, source) {
+                    retire(core, path, source, running);
+                } else {
+                    running.stop();
+                }
                 return Err(failure("timeout"));
             }
             _ => thread::sleep(Duration::from_millis(25)),
@@ -665,7 +733,15 @@ fn existing_private_dir(path: &Path) -> bool {
 }
 
 fn owned_mount_entry(root: &Path, path: &Path, source: &str) -> Option<Value> {
-    let id = source.strip_prefix("fluent-sshfs-")?;
+    let source_id = source.strip_prefix("fluent-sshfs-")?;
+    let id = if let Some((id, nonce)) = source_id.split_once('.') {
+        if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        id
+    } else {
+        source_id
+    };
     if path.parent() != Some(root)
         || path.file_name()?.to_str()? != id
         || id.len() != 32
@@ -956,6 +1032,42 @@ mod integration_tests {
         assert!(!denied.to_string().contains("wrong-fixture-password"));
         location["pass"] = json!(password);
         location["share"] = json!(".");
+        // Reproduce deletion after FUSE is live, before returning the result.
+        // A pre-existing mount must survive even if it is completely idle.
+        for scenario in ["own", "busy", "reused"] {
+            let id = core.call("netServerSave", json!([location])).unwrap()["server"]["id"].clone();
+            if scenario == "reused" {
+                assert_eq!(call("netMount", &location)["ok"], 1);
+            }
+            let handle = std::cell::RefCell::new(None);
+            let result = controlled(&core, "netMount", &[location.clone()], &|live| {
+                let Some(path) = live else {
+                    return true;
+                };
+                if scenario == "busy" {
+                    *handle.borrow_mut() = Some(File::open(path.join("fixture.txt")).unwrap());
+                }
+                assert_eq!(core.call("netServerRemove", json!([id])).unwrap()["ok"], 1);
+                false
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(result["code"], "cancelled", "{scenario} {result}");
+            let active = scenario != "own";
+            assert_eq!(result["active"], active, "{scenario}");
+            let mounts = list_mounted(&core);
+            assert_eq!(mounts.len(), usize::from(active));
+            assert!(core.call("netServers", json!([])).unwrap()["servers"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+            drop(handle);
+            if active {
+                let path = Path::new(mounts[0]["path"].as_str().unwrap());
+                assert!(fs::read(path.join("fixture.txt")).is_ok());
+                assert!(unmount(path));
+            }
+        }
         let mounted = call("netMount", &location);
         assert_eq!(mounted["ok"], 1, "{mounted}");
         let path = PathBuf::from(mounted["mountPath"].as_str().unwrap());

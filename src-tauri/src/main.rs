@@ -195,6 +195,7 @@ async fn backend_call(
         )?;
         let _ = window.app_handle().emit("fx:tasks-changed", ());
         let result = tauri::async_runtime::spawn_blocking(move || {
+            let _paths = core.track_tool_paths(&request.paths());
             if check {
                 let result = explorer_core::conversion::check_selection(
                     &request,
@@ -301,6 +302,17 @@ async fn backend_call(
             if let Some(spec) = &rule {
                 paths.extend(spec.sources.iter().map(|p| p.as_path()));
             }
+            if mode == "archiveExtract" {
+                paths.extend(
+                    git_options
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(Path::new),
+                );
+            }
+            let _job = core.track_tool_paths(&paths);
             let index_tool = matches!(
                 mode.as_str(),
                 "imageSimilarity" | "contentIndex" | "semanticIndex"
@@ -500,6 +512,7 @@ fn search_start(
     let max_depth = opts["maxDepth"].as_u64().unwrap_or(16).min(32) as usize;
     tauri::async_runtime::spawn_blocking(move || {
         let paths: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        let _job = runtime.core.track_tool_paths(&paths);
         let permit = runtime.core.resources.acquire(
             explorer_core::performance::Priority::Active,
             &paths,

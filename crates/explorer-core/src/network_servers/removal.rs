@@ -161,6 +161,7 @@ fn finish(
             checkpoint(Stage::Servers)?;
             storage::save(&core.config_dir, CONFIG, &json!(servers))?;
         }
+        core.activity.cancel(&intent.id);
         core.servers.passwords.lock().unwrap().remove(&intent.id);
         let mut warnings = vec![];
         checkpoint(Stage::Login)?;

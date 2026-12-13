@@ -227,6 +227,7 @@ pub fn profile_task(
     stop: Option<std::sync::Arc<AtomicBool>>,
 ) -> Result<Value, String> {
     let _lock = core.tool_preferences.lock().unwrap();
+    let _registry = crate::network_servers::registry_lock(core)?;
     let mut book =
         crate::storage::load(&core.config_dir, STORE, json!({"version":1,"profiles":[]}))?;
     if book["version"] != 1 {
@@ -304,11 +305,17 @@ pub fn profile_task(
         book["epoch"] = json!(epoch
             .checked_add(1)
             .ok_or("Revisión de conexiones agotada")?);
-        return crate::storage::save(&core.config_dir, STORE, &book);
+        let result = crate::storage::save(&core.config_dir, STORE, &book)?;
+        core.activity.cancel(id);
+        return Ok(result);
     }
     let spec = rows[i]["profile"].clone();
     let profile: Profile = serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?;
     let uri = profile.uri()?;
+    let stop = stop.unwrap_or_default();
+    core.activity.register(id, &stop);
+    let stop = Some(stop);
+    drop(_registry);
     drop(_lock);
     let cancelled = || {
         stop.as_ref()
@@ -349,9 +356,10 @@ pub fn profile_task(
         attempt += 1;
     };
     let _lock = core.tool_preferences.lock().unwrap();
+    let _registry = crate::network_servers::registry_lock(core)?;
     let mut book = crate::storage::load(&core.config_dir, STORE, Value::Null)?;
-    if book["epoch"].as_u64().unwrap_or_default() != epoch {
-        return Err("El perfil cambió durante la conexión".into());
+    if cancelled() || book["epoch"].as_u64().unwrap_or_default() != epoch {
+        return Err("El perfil cambió o se canceló la conexión. Si GVfs completó el montaje compartido, aparecerá en Red como montaje del sistema.".into());
     }
     if let Some(entry) = book["profiles"].as_array_mut().and_then(|rows| {
         rows.iter_mut()
@@ -360,7 +368,7 @@ pub fn profile_task(
         entry["mountPath"] = mounted["path"].clone();
         crate::storage::save(&core.config_dir, STORE, &book)?;
     } else {
-        return Err("El perfil cambió durante la conexión".into());
+        return Err("El perfil cambió o se canceló la conexión. Si GVfs completó el montaje compartido, aparecerá en Red como montaje del sistema.".into());
     }
     Ok(mounted)
 }

@@ -24,8 +24,15 @@ static MOUNT_CHECKS: AtomicUsize = AtomicUsize::new(0);
 static SNAPSHOT_CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn call(method: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    controlled(method, args, None)
+}
+pub(crate) fn controlled(
+    method: &str,
+    args: &[Value],
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Option<Result<Value, String>> {
     let result = match method {
-        "netMount" => location(args, true).map(|loc| mount(&loc)),
+        "netMount" => location(args, true).map(|loc| mount(&loc, stop)),
         "netProbe" => location(args, false).map(|loc| smb_request(&loc, false)),
         "netEnumShares" => location(args, false).map(|loc| smb_request(&loc, true)),
         "netTest" => crate::string_arg(args, 0)
@@ -350,7 +357,7 @@ fn smb_uri(loc: &Location) -> String {
     uri.into()
 }
 
-fn mount(loc: &Location) -> Value {
+fn mount(loc: &Location, stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Value {
     if let Some(existing) = find_mount(loc) {
         return json!({"ok":1,"mountPath":existing,"via":"gvfs-existing"});
     }
@@ -382,7 +389,7 @@ fn mount(loc: &Location) -> Value {
         None
     });
     let file = gio::File::for_uri(&smb_uri(loc));
-    let mounted = gio_wait(NETWORK_TIMEOUT, |cancel, done| {
+    let mounted = gio_wait_controlled(NETWORK_TIMEOUT, stop.clone(), |cancel, done| {
         file.mount_enclosing_volume(
             gio::MountMountFlags::NONE,
             Some(&operation),
@@ -399,6 +406,12 @@ fn mount(loc: &Location) -> Value {
             // have the previous negative directory entry cached.
             let until = Instant::now() + Duration::from_secs(5);
             while Instant::now() < until {
+                if stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire)) {
+                    return failure(
+                        "cancelled",
+                        "Conexión cancelada. Revisa los montajes del sistema en Red.",
+                    );
+                }
                 if let Some(path) = find_mount(loc) {
                     return json!({"ok":1,"mountPath":path,"via":"gvfs"});
                 }
@@ -1174,10 +1187,10 @@ mod tests {
             smb_request(&location(&[value], true).unwrap(), false)["code"],
             "noshare"
         );
-        let invalid_mount = mount(&invalid);
+        let invalid_mount = mount(&invalid, None);
         assert_eq!(invalid_mount["ok"], 0, "invalid credentials must not mount");
         assert_eq!(invalid_mount["code"], "auth", "{invalid_mount}");
-        let mounted = mount(&valid);
+        let mounted = mount(&valid, None);
         assert_eq!(mounted["ok"], 1, "{mounted}");
         let path = PathBuf::from(mounted["mountPath"].as_str().unwrap());
         assert_eq!(
