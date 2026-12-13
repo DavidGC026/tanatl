@@ -1,5 +1,18 @@
 # Matriz de regresión
 
+## Fase 4
+
+Los resultados por revisión están en [validación de RC2](RC2_VALIDATION.md). La [matriz de auditoría](RC2_AUDIT_RESOLUTION.md) identifica los ensayos de regresión por hallazgo. Para comprobar los casos nuevos de forma independiente, desde `crates/explorer-core` ejecutar los filtros con `cargo test --locked --lib`. Las pruebas de servidores y de llavero requieren los servicios desechables especificados en el código.
+
+```sh
+cargo test --locked --lib safe_modes_zip_tar_and_compressed_tar
+cargo test --locked --lib secrets::tests
+cargo test --locked --lib mount_activity::tests
+cargo test --locked --lib gvfs_publication_can_arrive_late_or_be_cancelled
+cargo test --locked --lib automation_only_uses_a_slot_left_after_all_interactive_waiters
+cargo test --locked --lib sandbox_denies -- --ignored --nocapture
+```
+
 ## Segunda fase desde e713ce1
 
 | Ejecución | Resultado |

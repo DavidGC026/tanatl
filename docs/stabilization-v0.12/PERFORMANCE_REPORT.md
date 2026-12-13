@@ -1,5 +1,27 @@
 # Rendimiento observado
 
+## Comprobación de regresión de RC2
+
+El 13 de diciembre se alternaron los binarios de producción de RC1 (`a66260d`) y RC2 (`8263a3b`) en el orden RC1, RC2, RC2, RC1. Se comprobaron sus SHA-256 antes de procesar las lecturas. Cada bloque arrancó dos veces sobre un perfil temporal nuevo compartido por ese par, con 1.000 archivos y un servidor X dedicado. Se usaron User Mode Linux con 4 GiB, Xvfb a 1440×960, X11 y renderizado por software. Se esperó a que terminaran los demás trabajos. La segunda apertura de cada bloque reutiliza el perfil. No se vaciaron las cachés del sistema entre bloques.
+
+```sh
+dbus-run-session -- xvfb-run -a -s '-noreset -screen 0 1440x960x24' python3 -B scripts/benchmark-session.py --startup /ruta/al/ejecutable
+```
+
+La latencia mide la aparición de una ventana con dimensiones visibles mediante `xwininfo`. Los demás valores son medianas del árbol de procesos diez segundos después de esa aparición. Se guardan también las lecturas de cinco segundos en `mediciones/arranque.json`. Los valores de memoria del JSON están en KiB. Las medianas se muestran en MiB.
+
+| Métrica | RC1 | RC2 | Cambio |
+| --- | ---: | ---: | ---: |
+| Ventana visible en ms | 1.136,5 | 1.042,0 | −8,32 % |
+| RSS en MiB | 411,33 | 412,23 | +0,22 % |
+| PSS en MiB | 246,37 | 249,34 | +1,21 % |
+| Memoria privada en MiB | 154,71 | 159,61 | +3,17 % |
+| Ticks de CPU acumulados | 833,5 | 759,5 | −8,88 % |
+| Procesos vivos | 3 | 3 | 0 % |
+| ELF en bytes | 19.301.184 | 19.384.384 | +0,43 % |
+
+Las cuatro observaciones de arranque fueron 2.495, 771, 1.177 y 1.096 ms en RC1 y 1.319, 811, 1.273 y 712 ms en RC2. La amplitud de los tiempos y el tamaño muestral impiden afirmar una aceleración estable. El aumento privado observado fue 4,90 MiB. Conviene repetirlo en DVG OS antes de distribuir. No se observó un salto grande de consumo en este recorrido. La prueba no mide fugas en sesiones prolongadas. Los objetivos históricos de RSS y latencia siguen pendientes y no se comparan con Xvfb.
+
 ## Segunda fase desde e713ce1
 
 El cambio de `9602d45` conserva la paginación por perfil. Al desplazar Detalles se reaprovechan las filas existentes cuando coinciden la vista y el tipo de contenido. Se actualizan los datos asociados a los nodos. Se evita mantener el observador de miniaturas sin elementos que observar. No se cambiaron los límites de memoria ni las políticas de almacenamiento lento para favorecer la medición.

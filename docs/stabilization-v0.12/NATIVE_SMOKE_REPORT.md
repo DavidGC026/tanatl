@@ -1,5 +1,9 @@
 # Prueba gráfica nativa
 
+## RC2 sobre 8263a3b
+
+Se ejecutó `npm run build:debug` en la revisión de producción y se usaron VM independientes con Xvfb a 1440×960 y D-Bus privado. El smoke estándar finalizó 212 comprobaciones. El recorrido de `scripts/smoke-network.py` verificó cancelación, eliminación en la segunda ventana y reapertura. Dos recorridos ampliados independientes finalizaron las 277 comprobaciones cada uno. Los resultados estructurados están en `mediciones/smoke.json`, `extended.json` y `extended-repeat.json` de la entrega. Los dos fallos en revisiones anteriores se conservan en [la validación de RC2](RC2_VALIDATION.md). No se modificaron `tests/smoke.js` ni los plazos para obtener estos resultados.
+
 ## Diagnóstico del sondeo
 
 El registro de la primera fase se detuvo tras 165 comprobaciones. Una repetición de diagnóstico de la base alcanzó 209 con más margen global. Por sí solo el registro inicial no identifica un controlador culpable. En el invitado no había nodos de GPU. Se reprodujo el síntoma en el mismo punto al bloquear el primer intento de codificar dos fotogramas sintéticos con FFmpeg. El guion esperaba que apareciera «Motor previsto» aun cuando un fallo de capacidad ya había dejado el control en error. Un fallo transitorio del codificador de CPU podía conservarse cinco minutos. Además, la ejecución anterior contaba 90 segundos para toda la suite, incluyendo pruebas ajenas al vídeo.

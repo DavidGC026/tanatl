@@ -1,5 +1,12 @@
 # Cambios en preparación para 0.12
 
+## Cuarta fase, candidata local 0.12.0-rc.2
+
+- SSHFS antiguo o desconocido abre en modo de sólo lectura. Los montajes nuevos se identifican individualmente para cancelar aperturas revocadas. GVfs espera la publicación de la carpeta local.
+- Los secretos se sustituyen por generaciones. La recuperación conserva las referencias activas y reintenta la limpieza desde Red.
+- La extracción integrada necesita aislamiento efectivo y restaura los modos ordinarios compatibles. Se protege el desmontaje durante tareas de herramientas.
+- El empaquetado coteja los manifiestos, la identidad incrustada y los hashes. Véanse [hallazgos](RC2_AUDIT_RESOLUTION.md), [validación](RC2_VALIDATION.md) y [procedencia](BUILD_PROVENANCE.md).
+
 ## Segunda fase, candidata local 0.12.0-rc.1
 
 - La eliminación de equipos usa una intención persistente y una generación para descartar respuestas anteriores. Se corrigió la correspondencia de montajes NFS en GVfs.
