@@ -233,15 +233,18 @@ pub(crate) fn mount_system(
 ) -> Result<Value, String> {
     let uri = mount_uri(address, scheme)?;
     let file = gio::File::for_uri(uri.as_str());
-    let mount =
-        crate::network::gio_wait_controlled(Duration::from_secs(20), stop, |cancel, done| {
+    let mount = crate::network::gio_wait_controlled(
+        Duration::from_secs(20),
+        stop.clone(),
+        |cancel, done| {
             file.mount_enclosing_volume(
                 gio::MountMountFlags::NONE,
                 gio::MountOperation::NONE,
                 Some(cancel),
                 done,
             );
-        });
+        },
+    );
     if let Err(error) = mount {
         if error.kind::<gio::IOErrorEnum>().is_some_and(|kind| {
             matches!(
@@ -262,16 +265,56 @@ pub(crate) fn mount_system(
             ));
         }
     }
-    let path = file
-        .path()
-        .filter(|p| p.is_dir())
-        .ok_or("GVfs no expuso el recurso como carpeta local")?;
+    // As with SMB, the GMount reply can precede publication in gvfsd-fuse.
+    let path = published_path(stop.as_deref(), Duration::from_secs(5), || {
+        file.path().filter(|p| p.is_dir())
+    })?;
     Ok(json!({"ok":1,"path":path}))
+}
+
+fn published_path(
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    budget: Duration,
+    mut probe: impl FnMut() -> Option<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, String> {
+    let until = std::time::Instant::now() + budget;
+    loop {
+        if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(
+                "Conexión cancelada. El montaje compartido puede seguir activo en Red.".into(),
+            );
+        }
+        if let Some(path) = probe() {
+            return Ok(path);
+        }
+        let remaining = until.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("GVfs conectó, pero no expuso la carpeta local. Comprueba gvfs-fuse y los montajes de Red.".into());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gvfs_publication_can_arrive_late_or_be_cancelled() {
+        let mut replies = [None, Some("/mounted".into())].into_iter();
+        assert_eq!(
+            published_path(None, Duration::from_secs(1), || replies.next().unwrap()).unwrap(),
+            Path::new("/mounted")
+        );
+        assert!(published_path(None, Duration::ZERO, || None).is_err());
+        let stopped = std::sync::atomic::AtomicBool::new(true);
+        assert!(
+            published_path(Some(&stopped), Duration::from_secs(1), || panic!(
+                "cancelled"
+            ))
+            .unwrap_err()
+            .contains("cancelada")
+        );
+    }
     #[test]
     fn gvfs_nfs_identity_omits_only_the_default_transport_port() {
         assert_eq!(
