@@ -97,6 +97,7 @@ jobs:
           sudo apt-get install -y xvfb xauth dbus-x11 ffmpeg poppler-utils acl gstreamer1.0-plugins-good
           npm ci
           npm run build:debug
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" python3 -B scripts/smoke-network.py
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" npm run test:smoke
           npm run build
           if grep -aFq 'Explorer initialization finishes with the effective native profile' src-tauri/target/release/tanatl; then

@@ -11,12 +11,47 @@
     }
     throw Error('No se recibió la muestra de memoria: '+phase);
   }
+  async function checkPhotos(root,check) {
+    await new Promise(async (resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Photos window timed out')), 20000);
+      const unlisten = await window.__TAURI__.event.listen('smoke-photo', event => {
+        clearTimeout(timer); unlisten();
+        event.payload.ok ? resolve() : reject(Error(event.payload.error));
+      });
+      const paths=[root+'/sample.png',root+'/corrupt.png'];
+      if((await api.stat(root+'/animation.gif')).ok===1)paths.push(root+'/animation.gif');
+      await api.openPhotos(root,root+'/sample.png',paths);
+    });
+    check('Separate Photos window renders real image', true);
+    for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-'));i++)await sleep(100);
+    check('Photos close button actually destroys its window',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-')));
+  }
+  const shortcut = type => [...document.querySelectorAll('#nr-shortcuts .nr-shortcut')]
+    .find(el=>el.textContent.trim()==='Fixture '+type);
+  async function until(test,label){
+    for(let i=0;i<200;i++){if(await test())return;await sleep(50);}
+    throw Error(label);
+  }
   const windowLabel = window.__TAURI__.window.getCurrentWindow().label;
   if (windowLabel.startsWith('explorer-')) {
     // Window opened from the sidebar menu: its own folder, its own search events, no session writes.
     const report = payload => window.__TAURI__.event.emitTo('main', 'smoke-window', payload);
     try {
       for (let i = 0; i < 100 && (!window.api || typeof ct !== 'function' || !ct()?.entries?.length); i++) await sleep(100);
+      if(await api.loadCfg('smoke-network-removal',false)){
+        await explorerReady;
+        if(!shortcut('smb')||!shortcut('sshfs'))throw Error('Missing initial profiles');
+        const keys=[];
+        api.onCfgChanged(({key})=>keys.push(key));
+        await api.saveCfg('smoke-other-ready',true);
+        try{await until(()=>!shortcut('smb')&&shortcut('sshfs')&&!netLoc.locations.length,'Stale sidebar');}
+        catch(error){throw Error(JSON.stringify({keys,sidebar:!!shortcut('smb'),legacy:netLoc.locations.length,
+          disk:(await api.netServers()).servers.length,links:(await api.loadCfg('networks')).locations.length,
+          alert:document.getElementById('app-error')?.textContent}));}
+        await report({ok:true});
+        document.querySelector('.titlebar .wb .cl').click();
+        return;
+      }
       const folder = new URLSearchParams(location.search).get('folder');
       if (!api.isSecondaryWindow() || tabs.length !== 1 || ct().path !== folder) throw Error('Explorer window did not open only its folder');
       if (!ct().entries.some(entry => entry.name === 'desktop-fixture.txt')) throw Error('Explorer window did not list its folder');
@@ -71,6 +106,48 @@
     function check(name, ok) { if (!ok) throw Error(name); results.push(name); }
     check('Explorer initialization finishes with the effective native profile',
       ['light','balanced','power','custom'].includes(resourceInfo?.effective));
+    const removal=await api.loadCfg('smoke-network-removal',false);
+    if(removal){
+      if(removal==='create'){
+        const spec={host:'offline.invalid',user:'fixture',policy:'manual'};
+        for(const type of ['smb','sshfs']){
+          const result=await api.netServerSave({...spec,type,name:'Fixture '+type});
+          check('Saved '+type,result.ok===1);
+        }
+        const old={...spec,type:'smb',share:'docs'};
+        await api.saveCfg('networks',{locations:[old,old]});
+        await Promise.all([NetworkView.reload(),reloadLocations()]);
+        let receive;
+        const other=new Promise(resolve=>{receive=resolve;});
+        const unlisten=await window.__TAURI__.event.listen('smoke-window',e=>receive(e.payload));
+        await api.openWindow(root);
+        await until(()=>api.loadCfg('smoke-other-ready',false),'Waiting for second Explorer');
+        const remove=()=>shortcut('smb').parentNode.querySelector('.sb-add').click();
+        remove();
+        await until(()=>document.querySelector('#ui-dialog .ui-dialog-cancel'),'Cancel button');
+        document.querySelector('#ui-dialog .ui-dialog-cancel').click();
+        check('Cancel preserves both accounts',(await api.netServers()).servers.length===2);
+        remove();
+        await until(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'Confirm button');
+        document.querySelector('#ui-dialog .ui-dialog-accept').click();
+        try{await until(()=>!shortcut('smb')&&!netLoc.locations.length,'Main window did not refresh');}
+        catch(error){throw Error(JSON.stringify({sidebar:!!shortcut('smb'),legacy:netLoc.locations.length,
+          disk:(await api.netServers()).servers.length,links:(await api.loadCfg('networks')).locations.length,
+          dialog:!!document.getElementById('ui-dialog'),alert:document.getElementById('app-error')?.textContent}));}
+        const message=await other;
+        unlisten();
+        check(message.ok?'Secondary Explorer removed SMB and legacy shares':message.error,message.ok);
+        await until(async()=>!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('explorer-')),'Secondary window close');
+        await checkPhotos(root,check);
+      }
+      check('Only SSHFS remains after '+removal,!!shortcut('sshfs')&&!shortcut('smb')&&!netLoc.locations.length);
+      clearTimeout(_sessTmr);
+      const expectedSession=sessionData();
+      await queueSessionSave({tabs:[],panes:[]});
+      await window.__TAURI__.core.invoke('smoke_report',{report:{ok:true,results,expectClose:true,expectedSession}});
+      document.querySelector('.titlebar .wb .cl').click();
+      return;
+    }
     const reopen=await api.loadCfg('smoke-reopen-pin',null);
     if(reopen){
       const link=[...document.querySelectorAll('#nr-pins .nr-shortcut')].find(b=>b.querySelector('strong').textContent===reopen.name);
@@ -1309,19 +1386,7 @@
     }finally{api.pickFolder=picker;}
     albumButton('Cerrar').click();
     await waitFor(()=>!album(),'ZIP closes');
-    await new Promise(async (resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Photos window timed out')), 20000);
-      const unlisten = await window.__TAURI__.event.listen('smoke-photo', event => {
-        clearTimeout(timer); unlisten();
-        event.payload.ok ? resolve() : reject(Error(event.payload.error));
-      });
-      const paths=[root+'/sample.png',root+'/corrupt.png'];
-      if((await api.stat(root+'/animation.gif')).ok===1)paths.push(root+'/animation.gif');
-      await api.openPhotos(root,root+'/sample.png',paths);
-    });
-    check('Separate Photos window renders real image', true);
-    for(let i=0;i<50&&(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-'));i++)await sleep(100);
-    check('Photos close button actually destroys its window',!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('photos-')));
+    await checkPhotos(root,check);
     clearTimeout(_sessTmr);await queueSessionSave(sessionData());
     await measureWindow('before');
     const sessionBeforeWindow=JSON.stringify(await api.sessionLoad());
