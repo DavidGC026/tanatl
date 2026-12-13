@@ -1533,13 +1533,6 @@
     await measureWindow('before');
     const sessionBeforeWindow=JSON.stringify(await api.sessionLoad());
     let leakedSearch=false;api.onSearchDone(m=>{if(m.id===987)leakedSearch=true;});
-    const windowReport=new Promise(async (resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Explorer window timed out')), 20000);
-      const unlisten = await window.__TAURI__.event.listen('smoke-window', event => {
-        clearTimeout(timer); unlisten();
-        event.payload.ok ? resolve(event.payload) : reject(Error(event.payload.error));
-      });
-    });
     const taskPath=root+'/../task-hash.bin';
     await PowerTools.open(taskPath);clickTool('SHA-256');
     await waitFor(async()=>(await api.taskList()).tasks.some(t=>t.path===taskPath&&t.canCancel),'hash appeared');
@@ -1550,8 +1543,17 @@
     [...document.querySelectorAll('#sidebar .si')].find(element=>element.textContent.trim()==='Escritorio').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:120}));
     const sidebarItems=[...document.querySelectorAll('#ctx .ci')].map(element=>element.textContent.trim());
     check('Sidebar menu offers window, split, path and favourite actions',['Abrir en nueva ventana','Abrir en panel dividido','Copiar ruta','Agregar a Favoritos'].every(label=>sidebarItems.includes(label)));
-    [...document.querySelectorAll('#ctx .ci')].find(element=>element.textContent.trim()==='Abrir en nueva ventana').click();
-    const secondary=await windowReport;
+    // Start the window deadline after the hash and menu checks, with the listener ready.
+    let deliver;
+    const windowReport=new Promise(resolve=>{deliver=resolve;});
+    const unlistenWindow=await window.__TAURI__.event.listen('smoke-window',event=>deliver(event.payload));
+    const windowTimer=setTimeout(()=>deliver({ok:false,error:'Explorer window timed out'}),20000);
+    let secondary;
+    try{
+      [...document.querySelectorAll('#ctx .ci')].find(element=>element.textContent.trim()==='Abrir en nueva ventana').click();
+      secondary=await windowReport;
+      if(!secondary.ok)throw Error(secondary.error);
+    }finally{clearTimeout(windowTimer);unlistenWindow();}
     check('Secondary window cancels the original hash in the shared task center',(await api.taskList()).tasks.some(t=>t.path===taskPath&&t.state==='cancelled'));
 
     check('Sidebar new window opens the real folder',secondary.path===root+'/Escritorio');
