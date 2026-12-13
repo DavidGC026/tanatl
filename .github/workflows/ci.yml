@@ -44,7 +44,7 @@ jobs:
           sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libglib2.0-dev libsqlite3-dev \
-            poppler-utils ffmpeg acl libarchive-dev
+            poppler-utils ffmpeg acl libarchive-dev bubblewrap
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -54,6 +54,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: cargo test --locked --lib sandbox_denies -- --ignored --nocapture
 
   app:
     name: App (Tauri)
@@ -83,18 +84,16 @@ jobs:
       - run: cargo test --locked
 
       - uses: actions/setup-node@v5
-        if: github.event_name == 'workflow_dispatch'
         with:
           node-version: 22
       - name: Prueba nativa aislada y compilación de producción
-        if: github.event_name == 'workflow_dispatch'
         working-directory: .
         env:
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
-          sudo apt-get install -y xvfb xauth dbus-x11 ffmpeg poppler-utils acl gstreamer1.0-plugins-good
+          sudo apt-get install -y xvfb xauth dbus-x11 bubblewrap ffmpeg poppler-utils acl gstreamer1.0-plugins-good
           npm ci
           npm run build:debug
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" python3 -B scripts/smoke-network.py
@@ -114,7 +113,6 @@ jobs:
 
   rustsec:
     name: Avisos de seguridad de Rust
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     strategy:
       matrix:

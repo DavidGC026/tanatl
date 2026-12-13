@@ -26,12 +26,10 @@ pub fn archive_worker() {
         budget.entries = limit(50000)? as usize;
         budget.nodes = limit(50000)? as usize;
         budget.bytes = limit(8 << 30)?;
+        budget.mask = limit(0o777)? as u32;
         let cwd = std::env::current_dir()?;
-        if cwd.file_name() != Some(OsStr::new("contenido"))
-            || !cwd
-                .parent()
-                .and_then(|p| p.file_name())
-                .is_some_and(|s| s.as_bytes().starts_with(b".tanatl-extraer-"))
+        if cwd != Path::new("/out")
+            || Path::new("/proc").exists()
             || std::fs::read_dir(".")?.next().is_some()
         {
             return Err(bad());
@@ -55,13 +53,63 @@ pub fn archive_worker() {
     std::process::exit(0)
 }
 
+const FAILED: &str = "No se pudo ejecutar la extracción aislada. Comprueba bubblewrap, los espacios de nombres y el acceso al destino.";
+fn sandbox(root: &File) -> io::Result<Command> {
+    use rustix::io::{fcntl_setfd, FdFlags};
+    use std::os::unix::process::CommandExt;
+    // Hand over pinned descriptors. Reopening a staging path by name would
+    // allow a concurrent rename to redirect the only writable mount.
+    let output = root.try_clone()?;
+    let exe = File::open("/proc/self/exe")?;
+    let mut cmd = Command::new("/usr/bin/bwrap");
+    cmd.env_clear().current_dir("/").args([
+        "--unshare-all",
+        "--unshare-user",
+        "--disable-userns",
+        "--die-with-parent",
+        "--cap-drop",
+        "ALL",
+        "--setenv",
+        "LC_ALL",
+        "C.UTF-8",
+    ]);
+    for path in [
+        "/usr/lib",
+        "/usr/lib64",
+        "/lib",
+        "/lib64",
+        "/etc/ld.so.cache",
+    ] {
+        if Path::new(path).exists() {
+            cmd.args(["--ro-bind", path, path]);
+        }
+    }
+    cmd.arg("--ro-bind-fd")
+        .arg(exe.as_raw_fd().to_string())
+        .arg("/worker")
+        .arg("--bind-fd")
+        .arg(output.as_raw_fd().to_string())
+        .arg("/out")
+        .args(["--chdir", "/out", "--remount-ro", "/", "--", "/worker"]);
+    // SAFETY: fcntl is async-signal-safe. Only the child clears CLOEXEC and
+    // the closure owns both descriptors until after spawn.
+    unsafe {
+        cmd.pre_exec(move || {
+            fcntl_setfd(&output, FdFlags::empty())?;
+            fcntl_setfd(&exe, FdFlags::empty())?;
+            Ok(())
+        });
+    }
+    Ok(cmd)
+}
+
 pub(super) fn launch(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
-    let mut cmd = Command::new("/proc/self/exe");
+    let mut cmd = sandbox(root)?;
     cmd.arg(FLAG)
         .arg(budget.entries.to_string())
         .arg(budget.nodes.to_string())
         .arg(budget.bytes.to_string())
-        .current_dir(format!("/proc/self/fd/{}", root.as_raw_fd()));
+        .arg(budget.mask.to_string());
     let remaining = budget.deadline.saturating_duration_since(Instant::now());
     // Without a valid accounting response there is no budget for further files.
     let limits = (budget.entries, budget.nodes, budget.bytes);
@@ -75,10 +123,10 @@ pub(super) fn launch(source: File, root: &File, budget: &mut Budget) -> io::Resu
         budget.cancel,
         Stdio::from(source),
     )
-    .map_err(io::Error::other)?;
+    .map_err(|e| io::Error::other(format!("{FAILED} {e}")))?;
     budget.check()?;
     if !output.status.success() {
-        return Err(io::Error::other("Se interrumpió el proceso de extracción"));
+        return Err(io::Error::other(FAILED));
     }
     let (entries, nodes, bytes, error): (usize, usize, u64, Option<String>) =
         serde_json::from_slice(&output.stdout)?;
@@ -92,4 +140,54 @@ pub(super) fn launch(source: File, root: &File, budget: &mut Budget) -> io::Resu
         return Err(io::Error::other(e));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        net::{TcpListener, TcpStream},
+    };
+    #[test]
+    #[ignore = "requiere bubblewrap y espacios de nombres de Linux"]
+    fn sandbox_denies_home_writes_and_host_network() {
+        if std::env::current_exe().is_err() && std::env::current_dir().unwrap() == Path::new("/out")
+        {
+            assert!(std::env::var_os("HOME").is_none());
+            for p in ["/home", "/root", "/proc", "/etc/passwd", "/tmp", "/run"] {
+                assert!(!Path::new(p).exists(), "{p}");
+            }
+            assert!(fs::write("/escape", b"no").is_err());
+            assert!(fs::write("/usr/lib/not-allowed", b"no").is_err());
+            let mut input = String::new();
+            io::stdin().read_line(&mut input).unwrap();
+            let (addr, secret) = input.split_once(' ').unwrap();
+            assert!(fs::read(secret).is_err());
+            assert!(TcpStream::connect(addr).is_err());
+            fs::write("ok", b"inside").unwrap();
+            return;
+        }
+        let home = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        let secret = home.path().join("private");
+        fs::write(&secret, b"private").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        TcpStream::connect(addr).unwrap();
+        let input = home.path().join("input");
+        fs::write(&input, format!("{addr} {}", secret.display())).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut cmd = sandbox(&File::open(out.path()).unwrap()).unwrap();
+        let result = cmd
+            .args([
+                "--ignored",
+                "--nocapture",
+                "sandbox_denies_home_writes_and_host_network",
+            ])
+            .stdin(File::open(input).unwrap())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(out.path().join("ok")).unwrap(), b"inside");
+    }
 }

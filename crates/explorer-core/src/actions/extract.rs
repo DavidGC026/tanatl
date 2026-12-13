@@ -181,7 +181,7 @@ pub(super) fn unpack(path: &Path, root: &File, budget: &mut Budget) -> io::Resul
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
         .open(path)?;
-    if ISOLATE.load(Ordering::Acquire) {
+    if !cfg!(test) || ISOLATE.load(Ordering::Acquire) {
         return worker::launch(source, root, budget);
     }
     stream(source, root, budget)
