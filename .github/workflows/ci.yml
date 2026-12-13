@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
       - run: node scripts/check-frontend.mjs
 
   core:
@@ -42,7 +44,7 @@ jobs:
           sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libglib2.0-dev libsqlite3-dev \
-            poppler-utils ffmpeg acl
+            poppler-utils ffmpeg acl libarchive-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -69,7 +71,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libsqlite3-dev \
-            librsvg2-dev libayatana-appindicator3-dev libvte-2.91-dev
+            librsvg2-dev libayatana-appindicator3-dev libvte-2.91-dev libarchive-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -79,3 +81,46 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+      - uses: actions/setup-node@v5
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: 22
+      - name: Prueba nativa aislada y compilación de producción
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: .
+        env:
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          sudo apt-get install -y xvfb xauth dbus-x11 ffmpeg poppler-utils acl gstreamer1.0-plugins-good
+          npm ci
+          npm run build:debug
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" npm run test:smoke
+          npm run build
+          if grep -aFq 'Explorer initialization finishes with the effective native profile' src-tauri/target/release/tanatl; then
+            echo 'El binario contiene el arnés de pruebas' >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: tanatl-linux-x86_64
+          path: src-tauri/target/release/tanatl
+          if-no-files-found: error
+          retention-days: 7
+
+  rustsec:
+    name: Avisos de seguridad de Rust
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        directory: [crates/explorer-core, src-tauri]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+        working-directory: ${{ matrix.directory }}
