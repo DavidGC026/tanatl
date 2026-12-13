@@ -844,6 +844,49 @@ mod tests {
 #[cfg(test)]
 mod integration_tests {
     use super::*;
+    // Hold the SSH handshake open until removal has durably committed. A
+    // re-created profile with the same id must also reject the old response.
+    fn remove_during_ssh_handshake(core: &ExplorerCore) {
+        let endpoint = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        endpoint.set_nonblocking(true).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let mut spec =
+            json!({"type":"sshfs","host":"127.0.0.1","port":port,"user":"qa","policy":"login"});
+        let id = core.call("netServerSave", json!([spec])).unwrap()["server"]["id"].clone();
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| core.call("netServerOpen", json!([id])));
+            let start = std::time::Instant::now();
+            let stream = loop {
+                match endpoint.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < std::time::Duration::from_secs(5) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10))
+                    }
+                    Err(e) => panic!("Handshake did not start: {e}"),
+                }
+            };
+            core.call("netServerRemove", json!([id])).unwrap();
+            core.mount_network_at_login().unwrap();
+            spec["name"] = json!("Recreado");
+            spec["policy"] = json!("manual");
+            assert_eq!(
+                core.call("netServerSave", json!([spec])).unwrap()["server"]["id"],
+                id
+            );
+            drop(endpoint);
+            drop(stream);
+            let error = pending.join().unwrap().unwrap_err();
+            assert!(error.contains("Cambió el perfil"), "{error}");
+        });
+        let list = core.call("netServers", json!([])).unwrap();
+        assert_eq!(list["servers"][0]["name"], "Recreado");
+        assert_eq!(list["servers"][0]["policy"], "manual");
+        core.call("netServerRemove", json!([id])).unwrap();
+    }
+
     #[test]
     #[ignore = "requires the isolated loopback SSH fixture and explicit FLUENT_SSHFS_TEST_* variables"]
     fn isolated_sshfs_trust_auth_enumeration_and_roundtrip() {
@@ -865,6 +908,7 @@ mod integration_tests {
             temp.path().join("cache with spaces"),
         )
         .unwrap();
+        remove_during_ssh_handshake(&core);
         let mut location =
             json!({"type":"sshfs","host":host,"port":port,"user":user,"pass":password});
         let call = |method: &str, value: &Value| core.call(method, json!([value])).unwrap();
