@@ -32,7 +32,9 @@ def main():
             if json.loads((config/'session.json').read_text()) != data['expectedSession']:
                 raise RuntimeError('La sesión final no coincide')
             servers = json.loads((config/'network-servers.json').read_text())
-            if [s['type'] for s in servers] != ['sshfs']:
+            if (root/'autostart/com.dvguzman.tanatl-network.desktop').exists():
+                raise RuntimeError('Se conservó el autoinicio de la cuenta eliminada')
+            if [(s['type'],s['user']) for s in servers] != [('sshfs','fixture')]:
                 raise RuntimeError('El perfil eliminado reapareció')
             if json.loads((config/'networks.json').read_text())['locations']:
                 raise RuntimeError('Reapareció una ubicación heredada')

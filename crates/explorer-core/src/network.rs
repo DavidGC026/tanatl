@@ -1197,6 +1197,11 @@ mod tests {
             local.path().join("cache"),
         )
         .unwrap();
+        crate::network_servers::verify_mounted_removal(
+            &core,
+            &json!({"type":"smb","host":"127.0.0.1","port":port,"user":"root"}),
+            &path,
+        );
         let trash = core.call("trash", json!([roundtrip])).unwrap();
         assert_eq!(trash["code"], "trash-unavailable", "{trash}");
         assert!(roundtrip.is_file());

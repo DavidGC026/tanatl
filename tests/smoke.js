@@ -84,11 +84,11 @@
       for (let i = 0; i < 100 && (!window.api || typeof ct !== 'function' || !ct()?.entries?.length); i++) await sleep(100);
       if(await api.loadCfg('smoke-network-removal',false)){
         await explorerReady;
-        if(!shortcut('smb')||!shortcut('sshfs'))throw Error('Missing initial profiles');
+        if(!shortcut('smb')||!shortcut('sshfs')||!shortcut('retirar'))throw Error('Missing initial profiles');
         const keys=[];
         api.onCfgChanged(({key})=>keys.push(key));
         await api.saveCfg('smoke-other-ready',true);
-        try{await until(()=>!shortcut('smb')&&shortcut('sshfs')&&!netLoc.locations.length,'Stale sidebar');}
+        try{await until(()=>!shortcut('smb')&&!shortcut('retirar')&&shortcut('sshfs')&&!netLoc.locations.length,'Stale sidebar');}
         catch(error){throw Error(JSON.stringify({keys,sidebar:!!shortcut('smb'),legacy:netLoc.locations.length,
           disk:(await api.netServers()).servers.length,links:(await api.loadCfg('networks')).locations.length,
           alert:document.getElementById('app-error')?.textContent}));}
@@ -158,8 +158,10 @@
           const result=await api.netServerSave({...spec,type,name:'Fixture '+type});
           check('Saved '+type,result.ok===1);
         }
+        const extra=await api.netServerSave({...spec,user:'retirar',type:'sshfs',name:'Fixture retirar',policy:'login'});
+        check('Second SSHFS account saved for login',extra.ok===1);
         const old={...spec,type:'smb',share:'docs'};
-        await api.saveCfg('networks',{locations:[old,old]});
+        await api.saveCfg('networks',{locations:[old,old]},await api.loadCfg('networks',{}));
         await Promise.all([NetworkView.reload(),reloadLocations()]);
         let receive;
         const other=new Promise(resolve=>{receive=resolve;});
@@ -170,7 +172,7 @@
         remove();
         await until(()=>document.querySelector('#ui-dialog .ui-dialog-cancel'),'Cancel button');
         document.querySelector('#ui-dialog .ui-dialog-cancel').click();
-        check('Cancel preserves both accounts',(await api.netServers()).servers.length===2);
+        check('Cancel preserves all accounts',(await api.netServers()).servers.length===3);
         remove();
         await until(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'Confirm button');
         document.querySelector('#ui-dialog .ui-dialog-accept').click();
@@ -178,13 +180,17 @@
         catch(error){throw Error(JSON.stringify({sidebar:!!shortcut('smb'),legacy:netLoc.locations.length,
           disk:(await api.netServers()).servers.length,links:(await api.loadCfg('networks')).locations.length,
           dialog:!!document.getElementById('ui-dialog'),alert:document.getElementById('app-error')?.textContent}));}
+        shortcut('retirar').parentNode.querySelector('.sb-add').click();
+        await until(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'Confirm SSHFS removal');
+        document.querySelector('#ui-dialog .ui-dialog-accept').click();
+        await until(()=>!shortcut('retirar'),'SSHFS still visible');
         const message=await other;
         unlisten();
-        check(message.ok?'Secondary Explorer removed SMB and legacy shares':message.error,message.ok);
+        check(message.ok?'Secondary Explorer removed SMB, SSHFS and legacy shares':message.error,message.ok);
         await until(async()=>!(await window.__TAURI__.window.getAllWindows()).some(w=>w.label.startsWith('explorer-')),'Secondary window close');
         await checkPhotos(root,check);
       }
-      check('Only SSHFS remains after '+removal,!!shortcut('sshfs')&&!shortcut('smb')&&!netLoc.locations.length);
+      check('Only SSHFS remains after '+removal,!!shortcut('sshfs')&&!shortcut('smb')&&!shortcut('retirar')&&!netLoc.locations.length);
       clearTimeout(_sessTmr);
       const expectedSession=sessionData();
       await queueSessionSave({tabs:[],panes:[]});
@@ -599,7 +605,7 @@
       check('Selecting another server clears the previous share list and password',!_enumShares.length&&!document.getElementById('nPass').value);
     }
     clsMod();
-    await api.saveCfg('networks',{locations:[{type:'smb',host:'fixture',share:'test',user:'fixture',pass:'fixture-only-password'}]});
+    await api.saveCfg('networks',{locations:[{type:'smb',host:'fixture',share:'test',user:'fixture',pass:'fixture-only-password'}]},await api.loadCfg('networks',{}));
     check('Native persistence never stores SMB passwords',!(await api.loadCfg('networks',{})).locations[0].pass);
     if(netFixture.port){
       const loc={type:'smb',host:'127.0.0.1',port:netFixture.port,share:'FluentFixture',user:'root',domain:'WORKGROUP',pass:'FluentFixtureOnly-2026'};

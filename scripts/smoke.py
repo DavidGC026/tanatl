@@ -34,7 +34,7 @@ def smoke_directory():
             return found
         for path, fields in mounted_paths():
             if fields[0] == 'fuse.sshfs' and fields[1].startswith('fluent-sshfs-'):
-                subprocess.run(['fusermount3', '-u', '-z', '--', path], timeout=5, check=False)
+                subprocess.run(['fusermount3', '-u', '--', path], timeout=5, check=False)
         if mounted_paths():
             raise RuntimeError('Fixture mounts could not be detached; temporary tree retained at ' + folder)
         shutil.rmtree(folder)
