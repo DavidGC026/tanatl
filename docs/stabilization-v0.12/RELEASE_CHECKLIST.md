@@ -1,5 +1,9 @@
 # Preparación para distribución
 
+## Candidata de la fase 4
+
+En RC2, [el proceso de producción](BUILD_PROVENANCE.md) requiere un árbol limpio, Python 3.11+, binutils y las dependencias del README. El DEB requiere bubblewrap para el extractor integrado. Antes de instalar verificar `sha256sum -c SHA256SUMS` y contrastar el commit con el manifiesto. Conservar una copia de las configuraciones de red antes de probar una versión anterior. RC1 desconoce los identificadores de contraseña por generación.
+
 ## Reproducir localmente
 
 Usar una sesión Linux con Rust y Cargo, pkg-config, Node 22 o superior, npm y las dependencias de desarrollo de [README.md](../../README.md). El ejecutable usa GTK 3, WebKitGTK 4.1 y JavaScriptCore, VTE 2.91, GLib, libsoup 3, Cairo, GdkPixbuf, D-Bus, SQLite 3 y **libarchive**, incluso si se instala Ark.
@@ -11,7 +15,9 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run build:debug
 python3 -B scripts/smoke-network.py
 npm run test:smoke
-npm run build
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+python3 -B packaging/production.py build
+python3 -B packaging/test-production.py
 ldd src-tauri/target/release/tanatl
 ./src-tauri/target/release/tanatl
 ```

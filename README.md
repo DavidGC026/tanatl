@@ -136,7 +136,7 @@ Requiere Linux, Rust/Cargo, SQLite 3 con sus cabeceras de desarrollo y Node.js 2
 Arch/CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3 sqlite libarchive
+sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3 sqlite libarchive bubblewrap
 npm ci
 npm start
 ```
@@ -144,7 +144,7 @@ npm start
 Debian 13/Ubuntu compatibles:
 
 ```sh
-sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev libsqlite3-dev libarchive-dev
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev libsqlite3-dev libarchive-dev bubblewrap
 npm ci
 npm start
 ```
@@ -156,6 +156,8 @@ Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para S
 La vista rápida de PDF requiere `pdfinfo` y `pdftoppm` (Arch: `poppler`; Debian: `poppler-utils`). No requiere navegador externo ni conexión a Internet.
 
 SSHFS requiere `sshfs`, OpenSSH y `fusermount3` (Arch: `openssh`/`fuse3`; Debian: `openssh-client`/`fuse3`), y que el servidor permita SFTP. Usa conexión directa al host/IP; no interpreta alias, `ProxyJump` ni opciones de `~/.ssh/config`. Las llaves con frase de acceso deben estar cargadas en el agente SSH. Las huellas se guardan en un archivo privado de Fluent, independiente de `~/.ssh/known_hosts`. Los montajes permanecen disponibles al cerrar Explorer y se reutilizan al abrirlo.
+
+La extracción integrada necesita `libarchive.so.13`, bubblewrap con `--bind-fd`, `--ro-bind-fd` y `--disable-userns`, y espacios de nombres de usuario habilitados. Si falla el aislamiento, se cancela esa extracción con un aviso. Los diálogos de Ark siguen usando el programa externo. Para generar un DEB o las fuentes de Arch consulta [procedencia y empaquetado](docs/stabilization-v0.12/BUILD_PROVENANCE.md).
 
 Tanatl monta en **solo lectura** si detecta SSHFS anterior a 3.7.7 (incluido 3.7.3 de Debian 13) o si desconoce su versión. Para escribir en Debian, Arch y DVG OS, comprueba `sshfs --version`, actualiza a 3.7.7 o posterior y vuelve a montar. Cada publicación sigue exigiendo que el montaje admita `RENAME_NOREPLACE`. La versión por sí sola no garantiza esa operación. Esta política se aplica a los montajes iniciados por Tanatl, sin cambiar los del sistema.
 

@@ -1,6 +1,6 @@
 # Tanatl | Resultado de la segunda fase
 
-**Dictamen favorable para una candidata local de pruebas. Se aplaza la distribución estable.** En la rama `astra/stabilization-v0.12` se partió de `e713ce11d44d8d85f3c757315b862994558baa76` y se preparó la candidata `0.12.0-rc.1` en `a66260d6b1dc6ce3e4c9bd5708699fcee5051a42`. Los commits posteriores completan los informes. Se mantuvo intacta la rama principal. No hubo publicación ni despliegue.
+**Dictamen favorable para una candidata local de pruebas. Se aplaza la distribución estable.** En la rama `astra/stabilization-v0.12` se partió de `e713ce11d44d8d85f3c757315b862994558baa76` y se preparó la candidata `0.12.0-rc.1` en `a66260d6b1dc6ce3e4c9bd5708699fcee5051a42`. Los commits posteriores completan los informes. Al cerrar esa fase todavía se trabajaba en la rama de estabilización. Después, el propietario autorizó subir los cambios a la rama principal. Al comenzar la fase 4, GitHub ya mostraba `main` en `079fd071b69b20801255041473d8cc36ac333d5c`. La afirmación original sobre la rama intacta quedó desactualizada. El trabajo de RC2 permanece en una rama independiente. Véase [validación de RC2](RC2_VALIDATION.md).
 
 ## Cambios que condicionan la decisión
 

@@ -2,6 +2,8 @@
 
 Base exacta de main al comenzar, `269df5639dfe4c90c6da6f9f7c2f8efa18811533`. Rama local `astra/stabilization-v0.12`. Se conservó la interfaz de Claude ya incorporada en esa revisión. La referencia inicial fue 230 pruebas del núcleo, 9 omitidas, 8 de Tauri, validación web y compilación de depuración correctas. El [plan](IMPLEMENTATION_PLAN.md) se registró antes de modificar el código.
 
+**Actualización de la fase 4.** La base anterior corresponde al inicio de la primera fase. Tras el envío autorizado, `git ls-remote origin refs/heads/main` devolvió `079fd071b69b20801255041473d8cc36ac333d5c` el 13 de diciembre de 2026. Esa revisión contiene la primera candidata y sus informes. [Resolución de la auditoría independiente](RC2_AUDIT_RESOLUTION.md).
+
 | Prioridad | Hallazgo y medida | Evidencia |
 | --- | --- | --- |
 | P0 red | La detección y el registro persistente se mezclaban. Se separaron, con eliminación por cuenta y recarga entre ventanas. | [Flujos y límites](NETWORK_CONNECTIONS_FIX.md) |
