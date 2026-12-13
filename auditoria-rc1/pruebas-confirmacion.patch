@@ -1,0 +1,81 @@
+diff --git a/crates/explorer-core/src/actions.rs b/crates/explorer-core/src/actions.rs
+index b4d0e2e..50d608d 100644
+--- a/crates/explorer-core/src/actions.rs
++++ b/crates/explorer-core/src/actions.rs
+@@ -584,3 +584,38 @@ mod tests {
+         assert!(leftovers(t.path()).is_empty());
+     }
+ }
++
++// AUDITORÍA RC1 (entorno separado, no se integra): modos tras la extracción integrada.
++#[cfg(test)]
++mod audit_probe {
++    use super::*;
++    use std::io::Write;
++    use std::os::unix::fs::PermissionsExt;
++    #[test]
++    fn audit_extracted_modes() {
++        let tmp = tempfile::tempdir().unwrap();
++        let src = tmp.path().join("a.zip");
++        {
++            use zip::{write::SimpleFileOptions, ZipWriter};
++            let mut zip = ZipWriter::new(fs::File::create(&src).unwrap());
++            let exe = SimpleFileOptions::default().unix_permissions(0o755);
++            let txt = SimpleFileOptions::default().unix_permissions(0o644);
++            zip.start_file("dir/script.sh", exe).unwrap();
++            zip.write_all(b"#!/bin/sh\n").unwrap();
++            zip.start_file("other.txt", txt).unwrap();
++            zip.write_all(b"x").unwrap();
++            zip.finish().unwrap();
++        }
++        let r = extract_all(&[src]);
++        assert_eq!(r["ok"], 1, "{r}");
++        let out = PathBuf::from(r["paths"][0].as_str().unwrap());
++        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
++        println!(
++            "AUDIT modes script={:o} txt={:o} dir={:o} top={:o}",
++            mode(&out.join("dir/script.sh")),
++            mode(&out.join("other.txt")),
++            mode(&out.join("dir")),
++            mode(&out)
++        );
++    }
++}
+diff --git a/crates/explorer-core/src/network_servers.rs b/crates/explorer-core/src/network_servers.rs
+index 58e7085..3b7f1bd 100644
+--- a/crates/explorer-core/src/network_servers.rs
++++ b/crates/explorer-core/src/network_servers.rs
+@@ -974,3 +974,33 @@ mod tests {
+         assert!(!desktop.exists());
+     }
+ }
++
++// AUDITORÍA RC1 (entorno separado, no se integra): secreto guardado antes de validar el límite.
++#[cfg(test)]
++mod audit_probe {
++    use super::*;
++    #[test]
++    fn audit_wallet_store_before_limit() {
++        let temp = tempfile::tempdir().unwrap();
++        let bin = temp.path().join("bin");
++        fs::create_dir(&bin).unwrap();
++        let log = temp.path().join("secret-tool.log");
++        let fake = bin.join("secret-tool");
++        fs::write(&fake, format!("#!/bin/sh\necho \"$1\" >> '{}'\ncat > /dev/null\nexit 0\n", log.display())).unwrap();
++        use std::os::unix::fs::PermissionsExt;
++        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
++        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
++        let core = ExplorerCore::with_dirs(temp.path().join("home"), temp.path().join("cfg"), temp.path().join("cache")).unwrap();
++        for i in 0..128 {
++            core.call("netServerSave", json!([{"type":"sshfs","host":format!("h{i}.invalid"),"user":"qa"}])).unwrap();
++        }
++        let err = core
++            .call("netServerSave", json!([{"type":"smb","host":"extra.invalid","user":"qa","wallet":true,"pass":"qa-only"}]))
++            .unwrap_err();
++        let calls = fs::read_to_string(&log).unwrap_or_default();
++        println!("AUDIT error={err:?} secret-tool calls={calls:?} profiles={}", read(&core).unwrap().len());
++        assert!(err.contains("límite"));
++        assert!(calls.contains("store"));
++        assert!(!calls.contains("clear"));
++    }
++}
