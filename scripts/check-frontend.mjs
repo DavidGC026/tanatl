@@ -53,7 +53,7 @@ context.resizeUrlCache(cache,1,4);
 assert.equal(cache.c,undefined);assert.equal(cache.d,'dddd','Shrinking preserves the retained URL');
 context.resizeUrlCache(cache,4,12);cache.e='ee';
 assert.equal(cache.d,'dddd','Growing the budget does not evict decoded URLs');
-const preloadMethods = [...read('preload.js').matchAll(/^\s{2}(\w+):/gm)].map(match=>match[1]);
+const preloadMethods = JSON.parse(read('tests/bridge-contract.json'));
 for(const method of preloadMethods) assert.equal(typeof api[method], 'function', `Missing preload method: ${method}`);
 for(const name of ['explorer.html','photos.html']) {
   for(const method of [...read(`frontend/${name}`).matchAll(/\bapi\.(\w+)/g)].map(match=>match[1])) assert.equal(typeof api[method], 'function', `${name}: missing ${method}`);
@@ -115,7 +115,7 @@ vm.runInContext(read('frontend/network-management.js'),context);
 vm.runInContext(read('frontend/network-view.js'),context);
 vm.runInContext(read('frontend/computer-view.js'),context);
 api.netStatus=async()=>({ok:1,mounts:[]});
-vm.runInContext(scriptOf('explorer.html').replace('init().catch(showAppError);',''),context);
+vm.runInContext(scriptOf('explorer.html').replace('const explorerReady=init();','const explorerReady=Promise.resolve();'),context);
 // The preview follows Explorer selection, without intercepting its navigation.
 context.previewPaneElement=element();
 vm.runInContext(`

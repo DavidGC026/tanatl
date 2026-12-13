@@ -136,7 +136,7 @@ Requiere Linux, Rust/Cargo, SQLite 3 con sus cabeceras de desarrollo y Node.js 2
 Arch/CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3 sqlite
+sudo pacman -S --needed base-devel webkit2gtk-4.1 vte3 sqlite libarchive
 npm ci
 npm start
 ```
@@ -144,7 +144,7 @@ npm start
 Debian 13/Ubuntu compatibles:
 
 ```sh
-sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev libsqlite3-dev
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libvte-2.91-dev libssl-dev libsqlite3-dev libarchive-dev
 npm ci
 npm start
 ```
@@ -187,7 +187,7 @@ Las capturas usan Spectacle en KDE o Grim en Hyprland. `--source /carpeta/con/pn
 | `crates/explorer-core/` | Archivos, persistencia, miniaturas, búsquedas y métricas |
 | `src-tauri/` | Aplicación, ventanas y permisos |
 | `tests/`, `scripts/` | Verificación nativa, capturas y mediciones |
-| Archivos Electron en raíz | Referencia original; excluidos del ejecutable Tauri |
+| [Archivos Electron](docs/legacy-electron/) | Referencia original; excluidos del ejecutable Tauri |
 
 Configuración en `$XDG_CONFIG_HOME/fluent-explorer-tauri` (normalmente `~/.config/fluent-explorer-tauri`) y caché en `$XDG_CACHE_HOME/fluent-explorer-tauri`. No reutiliza configuraciones del original automáticamente.
 

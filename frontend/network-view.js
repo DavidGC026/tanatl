@@ -438,3 +438,33 @@ function connectServerDialog(){
     }finally{delete loc.pass;}
   });
 }
+
+// Legacy locations share the same refresh and conflict handling in every view.
+let locationGeneration=0;
+async function reloadLocations(){
+  const ticket=++locationGeneration;
+  const latest=await api.loadCfg('networks',{locations:[]});
+  if(ticket!==locationGeneration)return;
+  netLoc=latest;
+  hideCtx();
+  if(editingNetwork>=0||serverDialog?.legacy)clsMod();
+  NetworkView.redraw();
+}
+async function saveLocations(previous,locations){
+  const next={locations};
+  const result=await api.saveCfg('networks',next,previous);
+  if(!result?.ok){
+    await reloadLocations();
+    throw Error(result?.error||'No se pudo guardar la lista de accesos.');
+  }
+  if(netLoc!==previous)return reloadLocations();
+  locationGeneration++;
+  netLoc=next;
+  NetworkView.redraw();
+}
+async function rmNet(i){
+  const previous=netLoc,loc=previous.locations[i];if(!loc)return;
+  if(!await uiConfirm('Se quitará el acceso a «'+(loc.name||loc.host)+'». El montaje seguirá disponible.',{title:'Eliminar conexión guardada',acceptLabel:'Eliminar'}))return;
+  if(netLoc!==previous)return;
+  await saveLocations(previous,previous.locations.filter(l=>l!==loc));
+}
