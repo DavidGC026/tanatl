@@ -395,6 +395,48 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
     #[test]
+    #[ignore = "Requires a disposable GVfs session and an explicit loopback fixture"]
+    fn isolated_system_mount_survives_profile_removal() {
+        let protocol = std::env::var("TANATL_TEST_GVFS").unwrap();
+        let (port, path, user) = match protocol.as_str() {
+            "davs" => (18435, "/", ""),
+            "sftp" => (22029, "/tmp/remote", "qa"),
+            "nfs" => (2049, "/tmp/nfs", ""),
+            _ => panic!("Select an isolated protocol"),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || {
+            ExplorerCore::with_dirs(
+                tmp.path().join("home"),
+                tmp.path().join("cfg"),
+                tmp.path().join("cache"),
+            )
+            .unwrap()
+        };
+        let core = open();
+        let mut spec = json!({"protocol":protocol,"host":"127.0.0.1","port":port,"remotePath":path,"user":user,"name":"QA","favorite":true,"tags":[],"limitKib":0,"reconnect":false});
+        let id = profile_call(&core, "connectionSave", &spec).unwrap()["id"].clone();
+        spec["host"] = json!("offline.invalid");
+        let keep = profile_call(&core, "connectionSave", &spec).unwrap()["id"].clone();
+        let args = json!({"id":id,"expectedEpoch":0});
+        let mounted = profile_call(&core, "connectionMount", &args).unwrap();
+        let sample = Path::new(mounted["path"].as_str().unwrap()).join("fixture.txt");
+        let bytes = fs::read(&sample).unwrap();
+        assert!(!bytes.is_empty());
+        assert_eq!(
+            profile_call(&core, "connectionRemove", &args).unwrap()["ok"],
+            1
+        );
+        assert!(profile_call(&core, "connectionMount", &args).is_err());
+        drop(core);
+        let core = open();
+        let list = profile_call(&core, "connectionList", &json!({})).unwrap();
+        assert_eq!(list["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(list["profiles"][0]["id"], keep);
+        assert_eq!(fs::read(sample).unwrap(), bytes);
+    }
+
+    #[test]
     fn system_removal_prunes_duplicates_and_rejects_stale_edits() {
         for (protocol, port) in [("sftp", 22), ("nfs", 2049), ("davs", 443)] {
             let tmp = tempfile::tempdir().unwrap();

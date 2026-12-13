@@ -206,12 +206,8 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     }
 }
 
-pub(crate) fn mount_system(
-    address: &str,
-    scheme: &str,
-    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> Result<Value, String> {
-    let uri = url::Url::parse(address).map_err(|e| e.to_string())?;
+fn mount_uri(address: &str, scheme: &str) -> Result<url::Url, String> {
+    let mut uri = url::Url::parse(address).map_err(|e| e.to_string())?;
     if !matches!(scheme, "nfs" | "sftp" | "davs")
         || uri.scheme() != scheme
         || uri.host().is_none()
@@ -222,6 +218,20 @@ pub(crate) fn mount_system(
     {
         return Err("URI de montaje no válida".into());
     }
+    // GVfs registers the NFS mount without the default port. Keep the
+    // stored profile and its hash stable, normalize only the transport URI.
+    if scheme == "nfs" && uri.port() == Some(2049) {
+        uri.set_port(None).map_err(|_| "Puerto NFS no válido")?;
+    }
+    Ok(uri)
+}
+
+pub(crate) fn mount_system(
+    address: &str,
+    scheme: &str,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Value, String> {
+    let uri = mount_uri(address, scheme)?;
     let file = gio::File::for_uri(uri.as_str());
     let mount =
         crate::network::gio_wait_controlled(Duration::from_secs(20), stop, |cancel, done| {
@@ -262,6 +272,27 @@ pub(crate) fn mount_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gvfs_nfs_identity_omits_only_the_default_transport_port() {
+        assert_eq!(
+            mount_uri("nfs://127.0.0.1:2049/tmp/a%20b", "nfs")
+                .unwrap()
+                .as_str(),
+            "nfs://127.0.0.1/tmp/a%20b"
+        );
+        assert_eq!(
+            mount_uri("nfs://[::1]:3049/tmp/nfs", "nfs").unwrap().port(),
+            Some(3049)
+        );
+        assert_eq!(
+            mount_uri("sftp://qa@127.0.0.1:2049/tmp", "sftp")
+                .unwrap()
+                .port(),
+            Some(2049)
+        );
+        assert!(mount_uri("nfs://user@127.0.0.1:2049/tmp", "nfs").is_err());
+    }
+
     #[test]
     fn labels_permissions_and_workspaces_round_trip_through_core() {
         let temp = tempfile::tempdir().unwrap();

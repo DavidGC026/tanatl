@@ -724,6 +724,41 @@ pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
     Ok(())
 }
 
+// Only called by the opt-in loopback fixtures with a private config and share.
+#[cfg(test)]
+pub(crate) fn verify_mounted_removal(core: &ExplorerCore, spec: &Value, mount: &Path) {
+    let saved = core.call("netServerSave", json!([spec])).unwrap();
+    let id = &saved["server"]["id"];
+    let mut other = spec.clone();
+    other["user"] = json!("retained");
+    other["pass"] = json!("");
+    core.call("netServerSave", json!([other])).unwrap();
+    let mut f = tempfile::NamedTempFile::new_in(mount).unwrap();
+    f.write_all(b"before").unwrap();
+    f.as_file().sync_all().unwrap();
+    assert_eq!(core.call("netServerRemove", json!([id])).unwrap()["ok"], 1);
+    f.write_all(b"after").unwrap();
+    f.as_file().sync_all().unwrap();
+    assert_eq!(fs::read(f.path()).unwrap(), b"beforeafter");
+    let reopened = ExplorerCore::with_dirs(
+        core.home_dir.clone(),
+        core.config_dir.clone(),
+        core.cache_dir.clone(),
+    )
+    .unwrap();
+    reopened.mount_network_at_login().unwrap();
+    assert!(reopened
+        .call("netListMounted", json!([]))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["path"] == json!(mount)));
+    let rows = reopened.call("netServers", json!([])).unwrap();
+    assert_eq!(rows["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["servers"][0]["user"], "retained");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -938,39 +973,4 @@ mod tests {
         core.call("netServerRemove", json!([ids[1]])).unwrap();
         assert!(!desktop.exists());
     }
-}
-
-// Only called by the opt-in loopback fixtures with a private config and share.
-#[cfg(test)]
-pub(crate) fn verify_mounted_removal(core: &ExplorerCore, spec: &Value, mount: &Path) {
-    let saved = core.call("netServerSave", json!([spec])).unwrap();
-    let id = &saved["server"]["id"];
-    let mut other = spec.clone();
-    other["user"] = json!("retained");
-    other["pass"] = json!("");
-    core.call("netServerSave", json!([other])).unwrap();
-    let mut f = tempfile::NamedTempFile::new_in(mount).unwrap();
-    f.write_all(b"before").unwrap();
-    f.as_file().sync_all().unwrap();
-    assert_eq!(core.call("netServerRemove", json!([id])).unwrap()["ok"], 1);
-    f.write_all(b"after").unwrap();
-    f.as_file().sync_all().unwrap();
-    assert_eq!(fs::read(f.path()).unwrap(), b"beforeafter");
-    let reopened = ExplorerCore::with_dirs(
-        core.home_dir.clone(),
-        core.config_dir.clone(),
-        core.cache_dir.clone(),
-    )
-    .unwrap();
-    reopened.mount_network_at_login().unwrap();
-    assert!(reopened
-        .call("netListMounted", json!([]))
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|entry| entry["path"] == json!(mount)));
-    let rows = reopened.call("netServers", json!([])).unwrap();
-    assert_eq!(rows["servers"].as_array().unwrap().len(), 1);
-    assert_eq!(rows["servers"][0]["user"], "retained");
 }
