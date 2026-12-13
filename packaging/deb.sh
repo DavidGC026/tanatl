@@ -6,7 +6,9 @@ output=$(realpath -- "${1:?Indica un directorio de salida existente}")
 revision=${2:-1}
 [[ $revision =~ ^[1-9][0-9]*$ ]]
 cd "$(dirname "$0")/.."
-version="$(node -p 'require("./package.json").version')-0~qa$revision"
+upstream=$(node -p 'require("./package.json").version')
+# Debian sorts a tilde before the corresponding final version.
+version="${upstream/-rc./~rc.}-0~qa$revision"
 arch=$(dpkg --print-architecture)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
