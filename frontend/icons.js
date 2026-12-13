@@ -70,7 +70,12 @@
     open: '<path d="M14 3h7v7M21 3 11 13M10 5H3v16h16v-7"/>',
     window: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18M6 7h.01M8.5 7h.01"/>',
     bug: '<rect x="7" y="7" width="10" height="13" rx="5"/><path d="m9 3 3 4 3-4M3 8l4 3M3 15h4M3 22l5-5M21 8l-4 3M21 15h-4M21 22l-5-5M12 7v13"/>',
-    chevronLeft: '<path d="m15 5-7 7 7 7"/>', chevronRight: '<path d="m9 5 7 7-7 7"/>'
+    chevronLeft: '<path d="m15 5-7 7 7 7"/>', chevronRight: '<path d="m9 5 7 7-7 7"/>',
+    chevronDown: '<path d="m6 9 6 6 6-6"/>', more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/>',
+    check: '<path d="m5 12 5 5 9-10"/>', dot: '<circle cx="12" cy="12" r="3.2" fill="currentColor"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    selectAll: '<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"/><path d="m8 12 3 3 5-6"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'
   });
   function asset(name) {
     const url = Object.hasOwn(assets, name) ? assets[name] : assets.file;

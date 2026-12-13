@@ -1,7 +1,6 @@
 /* Keep the Windows 11 geometry; DVG OS changes its materials and accents. */
 .dvg{color-scheme:dark;--bg:#0c0b0a;--sf:#171414;--sb:#12100f;--tb:#171414;--bd:#443731;--tx:#fff7e6;--t2:#d8cbb6;--t3:#b4a38e;--ac:#e7c66a;--abg:#4d1c21;--abd:#a61b24;--hv:#302123;--h2:#3b2a2a;--cr:#a61b24;--tbg:#0c0b0a;--ctx:#211b19;--cs:rgba(0,0,0,.4);--ib:#241e1b;--ibd:#665041}
 .dark{color-scheme:dark}
-.dvg .titlebar{border-bottom-color:#a61b24}
 .dvg .tab.a{box-shadow:inset 0 2px 0 #e7c66a}
 .dvg .wb .cl:hover{background:#c7353e}
 .theme-label{font-size:11px;color:var(--t2,#aaa);padding-left:6px;white-space:nowrap}
@@ -14,8 +13,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-v
 .photos-shell.dvg{color-scheme:dark;--photo-bg:#0c0b0a;--photo-panel:#171414;--photo-tile:#241e1b;--photo-border:#443731;--photo-text:#fff7e6;--photo-muted:#d8cbb6;--photo-hover:#302123;--photo-active:#e7c66a;--photo-active-text:#171414;--photo-selected:#4d1c21}
 .photos-shell button{color:inherit}
 .photos-shell .titlebar,.photos-shell .bar,.photos-shell .statusbar{background:var(--photo-panel);border-color:var(--photo-border)}
-.photos-shell.dvg .titlebar{border-bottom-color:#a61b24}
-.photos-shell .gallery{background:var(--photo-bg)}
+.photos-shell.photos-shell .gallery{background:var(--photo-bg)}
 .photos-shell .git{background:var(--photo-tile)}
 .photos-shell .gn{color:#fff}
 .photos-shell .gload,.photos-shell .statusbar{color:var(--photo-muted)}

@@ -6,6 +6,15 @@ Gestor de archivos para Linux con la interfaz de Fluent Explorer, migrado progre
 
 Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer), revisión `fdbed65`, versión original 1.10.2. Se conserva su licencia MIT y atribución. El original está marcado con el tag `upstream-electron-1.10.2`; su documentación está en [docs/UPSTREAM.md](docs/UPSTREAM.md).
 
+## Interfaz al estilo del Explorador de Windows 11
+
+- **Pestañas en la barra de título.** La pestaña activa se une a la barra de direcciones. Arrastra la ventana desde el espacio libre junto a las pestañas. **Ctrl+Tab** y **Ctrl+Mayús+Tab** cambian de pestaña.
+- **Barra de direcciones arriba y barra de comandos debajo:** **Nuevo ▾** (carpeta, pestaña, ventana), Cortar, Copiar, Pegar, Renombrar, Papelera, **Ordenar ▾** (campo, sentido y agrupación), **Ver ▾** (tamaños de icono, Detalles, Mosaicos, elementos ocultos, vista previa, dos paneles, pantalla completa), **Herramientas**, el botón de terminal integrada (F4) y **⋯** (deshacer, selección, terminal, Fotos, copiar ruta, caché de miniaturas, propiedades y ajustes). Los menús se recorren con las flechas y se cierran con Esc.
+- **Panel de navegación:** Inicio, Acceso rápido (carpetas personales, Favoritos, Marcadores y carpetas ancladas del NAS), Este equipo con la raíz y las unidades externas, y Red con los equipos guardados.
+- **Menú contextual compacto.** Arriba tiene Cortar, Copiar, Renombrar y Papelera. **Mostrar más opciones**, **Mayús+clic derecho** o **Mayús+F10** abren el menú completo. El clic derecho selecciona primero el elemento. Si ya formaba parte de una selección múltiple, la acción se aplica a toda la selección. El fondo de la carpeta ofrece Ver, Ordenar, Actualizar, Pegar, Deshacer, Nueva carpeta, Seleccionar todo, terminal, Copiar ruta y Propiedades.
+- **Barra de estado:** total de elementos, selección y tamaño seleccionado, espacio libre del disco, Tareas, Ajustes y el cambio rápido entre Iconos, Detalles y Mosaicos. El tema se elige en **Ajustes → Apariencia**.
+- **Atajos añadidos:** **Alt+Entrar** (Propiedades), **Ctrl+Mayús+1…4** (iconos muy grandes a pequeños), **Ctrl+Mayús+6** (Detalles), **Ctrl+Mayús+7** (Mosaicos) y la tecla **Menú**.
+
 ## Centro de tareas y herramientas
 
 Abre **Tareas** en la barra de estado para ver las copias, movimientos, búsquedas, cálculos SHA-256, análisis de carpetas e índices de todas las ventanas. Las búsquedas muestran entradas revisadas y coincidencias. Las huellas muestran los bytes leídos y el resultado. Puedes cancelar desde otra ventana. En las transferencias también puedes pausar, resolver conflictos y reanudar pendientes. **Ver tareas** permite consultar el centro desde un análisis abierto. Con **Continuar en segundo plano** puedes cerrar el diálogo de SHA-256 o de creación de índice y seguir navegando.

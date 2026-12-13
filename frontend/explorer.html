@@ -64,6 +64,8 @@ select{font-family:inherit;color:var(--tx);background:var(--ib);border:1px solid
 .gi .fn{font-size:11px;line-height:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gi .result-folder{max-width:100%;font-size:11px;color:var(--t2);overflow-wrap:anywhere;line-height:1.25}
 .gi.sel .fn{font-weight:600}
+.gi.hid,.ti.hid,.li.hid{opacity:.6}
+.gi.hid.sel,.ti.hid.sel,.li.hid.sel{opacity:.85}
 .gi .vbadge{position:absolute;bottom:2px;right:2px;background:rgba(0,0,0,.7);color:#fff;font-size:9px;padding:1px 4px;border-radius:3px}
 /* Tamaño de iconos presets (--gi-h = approx tile height, used by content-visibility virtualization) */
 .sz-sm{--grid-cell:80px;--thumb-size:48px;--icon-font:24px;--gi-h:88px}
@@ -122,20 +124,22 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <link rel="stylesheet" href="network-management.css">
 <link rel="stylesheet" href="file-tools.css">
 <link rel="stylesheet" href="computer-view.css">
+<link rel="stylesheet" href="shell.css">
 </head>
 <body>
 <div id="app">
-  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl">Explorador de archivos</span></div><div class="wb"><button aria-label="Minimizar" title="Minimizar" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximizar" title="Maximizar" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Cerrar" title="Cerrar" onclick="doClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
-  <div class="tabbar" id="tabbar"></div>
-  <div class="toolbar" id="toolbar"></div>
+  <div class="titlebar"><div class="tl"><img class="app-mark" src="assets/brand/app-mark.svg" alt="" aria-hidden="true"><span id="ttl" class="vh">Tanatl</span></div><div class="tabbar" id="tabbar" role="tablist" aria-label="Pestañas"></div><div class="wb"><button aria-label="Minimizar" title="Minimizar" onclick="api.winMin()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button><button aria-label="Maximizar" title="Maximizar" onclick="api.winMax()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button><button class="cl" aria-label="Cerrar" title="Cerrar" onclick="doClose()"><svg class="dvg-action" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div></div>
   <div class="abar" id="abar"></div>
+  <div class="toolbar" id="toolbar" role="toolbar" aria-label="Comandos"></div>
   <div class="body"><div class="sidebar" id="sidebar"></div><div class="panes" id="panes"></div></div>
-  <div class="statusbar"><span id="status"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Tareas</button><button id="settings-open" aria-haspopup="dialog" aria-controls="app-settings" onclick="CloudSync.openSettings().catch(showAppError)">Ajustes</button><span style="margin-left:auto;display:flex;gap:12px" id="resmon"></span></div>
+  <div class="statusbar"><span id="status"></span><span id="resmon"></span><button id="transfer-toggle" aria-controls="transfer-panel" aria-expanded="false" onclick="Transfers.show()">Tareas</button><button id="settings-open" aria-haspopup="dialog" aria-controls="app-settings" onclick="CloudSync.openSettings().catch(showAppError)">Ajustes</button><div class="vt" id="view-toggle" role="group" aria-label="Vista"></div></div>
 </div>
 <div class="ctx" id="ctx" style="display:none"></div>
 <div id="modals"></div>
 <dialog id="app-settings" class="ui-dialog" aria-labelledby="settings-title" onkeydown="event.stopPropagation()">
   <h2 id="settings-title">Ajustes</h2>
+  <h3>Apariencia</h3>
+  <label class="settings-option settings-theme" for="themeSelect">Tema<select id="themeSelect" onchange="setTheme(this.value)"><option value="light">Claro</option><option value="dark">Oscuro</option><option value="dvg">DVG OS</option></select></label>
   <h3>Sincronización en la nube</h3>
   <label class="settings-option"><input id="cloud-enabled" type="checkbox" role="switch" aria-describedby="cloud-hint" onchange="CloudSync.changeSetting(this)">Activar Google Drive y Nextcloud</label>
   <p id="cloud-hint">Muestra Nube en Red para vincular y sincronizar carpetas.</p>
@@ -175,6 +179,14 @@ function virtualIcon(path){return ComputerView.isPage(path)?'computer':'network'
 
 let tabs=[],qp={},bm={favourites:[],bookmarks:[]},settings={theme:'dvg'},sortPrefs={},netLoc={locations:[]},tc=0;
 let settingsSaves=Promise.resolve();
+function showHidden(){return settings?.showHidden===true}
+// Ctrl+H, as in GNOME Files and Dolphin. The choice is kept for every window.
+async function toggleHidden(){
+  settings.showHidden=!showHidden();
+  if(!settings.showHidden)for(const t of tabs)for(const path of t.sel)if(path.split('/').pop().startsWith('.'))t.sel.delete(path);
+  renderTB();
+  await Promise.all([saveSettings(),refreshAllPanes()]);
+}
 function saveSettings(){const snapshot={...settings};settingsSaves=settingsSaves.catch(()=>{}).then(()=>api.saveCfg('settings',snapshot));return settingsSaves;}
 let iconSize='md';
 let memory={version:1,favourites:[],bookmarks:[],pinnedFolders:[],cachedFolders:[],recentPaths:[]};
@@ -324,7 +336,11 @@ async function init(){
 }
 // Another Explorer window saved shared preferences: reload them so this window never writes back a stale copy.
 async function reloadSharedConfig({key}={}){
-  if(key==='settings'){await settingsSaves;settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();await applyPerformance();renderTB();}
+  if(key==='settings'){
+    await settingsSaves;const hidden=showHidden();
+    settings=await api.loadCfg('settings',{theme:'dvg'});applyTheme();await applyPerformance();renderTB();
+    if(showHidden()!==hidden)await refreshAllPanes();
+  }
   else if(key==='bookmarks'){bm=await api.loadCfg('bookmarks',{favourites:[],bookmarks:[]});if(!bm.favourites)bm.favourites=[];if(!bm.bookmarks)bm.bookmarks=[];renderSB();}
   else if(key==='cloud-accounts'){await CloudSync.load();}
   else if(key==='cloud'){await CloudSync.refresh();}
@@ -376,7 +392,7 @@ function selectAndReveal(pane,paths){
   syncSelectionCSS(pane);
   revealRequestedItem(pane);
 }
-function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','dvg'].includes(settings.theme))document.body.classList.add(settings.theme)}
+function applyTheme(){document.body.classList.remove('dark','dvg');if(['dark','dvg'].includes(settings.theme))document.body.classList.add(settings.theme);const select=document.getElementById('themeSelect');if(select)select.value=settings.theme||'dvg';}
 
 // Save each tab's FULL state — path + back/forward history + view mode — so a restart
 // restores exactly where every tab was (not just its current folder).
@@ -515,6 +531,7 @@ function toggleSplit(){
 
 function renderTB(){
   const t=ct()||{vm:'grid',sortBy:'name',sortAsc:true,groupBy:'none'};
+  renderViewToggle();
   const network=NetworkView.isPage(t.path);document.body.classList.toggle('nr-context',isVirtualPage(t.path)&&!splitOn);
   document.body.classList.toggle('nr-compact',settings.networkDensity==='compact');
   if(ComputerView.isPage(t.path)){
@@ -525,33 +542,85 @@ function renderTB(){
     document.getElementById('toolbar').innerHTML=`<button class="tb" onclick="toggleSplit()">${DvgIcons.action('split')} Dividir</button><button class="tb" onclick="refreshPane().catch(showAppError)">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" onclick="Transfers.show()">Tareas</button><div style="flex:1"></div><label for="nr-density">Densidad</label><select id="nr-density" onchange="setNetworkDensity(this.value).catch(showAppError)"><option value="normal">Cómoda</option><option value="compact"${settings.networkDensity==='compact'?' selected':''}>Compacta</option></select>`;
     return;
   }
-  const ar=DvgIcons.action(t.sortAsc?'up':'down');
+  const focusedMenu=document.activeElement?.closest?.('#toolbar')?document.activeElement.dataset.menu:null;
+  if(focusedMenu)Promise.resolve().then(()=>{if(focusedMenu&&(document.activeElement===document.body||!document.activeElement))document.querySelector(`#toolbar [data-menu="${focusedMenu}"]`)?.focus();});
+  const icon=(name,label,action,keys='')=>`<button class="tb ico" title="${label}${keys?' ('+keys+')':''}" aria-label="${label}" onclick="${action}">${DvgIcons.action(name)}</button>`;
   document.getElementById('toolbar').innerHTML=`
-    <button class="tb" onclick="PowerTools.open()">Herramientas</button>
-    <button class="tb" onclick="newFolder()">${DvgIcons.action('folder')} Nueva carpeta</button><div class="sp"></div>
-    <button class="tb" title="Cortar" aria-label="Cortar" onclick="copySelection('cut').catch(showAppError)">${DvgIcons.action('cut')}</button><button class="tb" title="Copiar" aria-label="Copiar" onclick="copySelection('copy').catch(showAppError)">${DvgIcons.action('copy')}</button><button class="tb" aria-label="Pegar" onclick="pasteHere().catch(showAppError)">${DvgIcons.action('paste')} Pegar</button>
-    <button class="tb" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" onclick="FileTools.undo().catch(showAppError)">${DvgIcons.action('back')}</button><button class="tb" title="Renombrar" aria-label="Renombrar" onclick="renameSel()">${DvgIcons.action('rename')}</button><button class="tb" title="Mover a la papelera" aria-label="Mover a la papelera" onclick="deleteSel()">${DvgIcons.action('trash')}</button><div class="sp"></div>
-    <button class="tb" id="terminal-here" title="Terminal integrada (F4)" aria-label="Terminal integrada" aria-keyshortcuts="F4 Shift+F4" aria-pressed="${terminalVisible}" onclick="openTerminalHere(undefined,true)">${DvgIcons.action('terminal')} Terminal</button>
-    <button class="tb" onclick="openPhotosGallery()">${DvgIcons.action('image')} Fotos</button>
-    <button class="tb${splitOn?' a':''}" onclick="toggleSplit()" title="Dos paneles lado a lado">${DvgIcons.action('split')} Dividir</button><div style="flex:1"></div>
-    <button class="tb" id="preview-toggle" onclick="togglePreviewPane()" title="Panel de vista previa (Alt+P)" aria-controls="quick-preview" aria-expanded="${QuickPreview.isOpen()}">${DvgIcons.action('details')} Vista previa</button><div class="sp"></div>
-    <select onchange="setIconSize(this.value)" title="Tamaño de iconos">
-      <option value="sm"${iconSize==='sm'?' selected':''}>Pequeños</option>
-      <option value="md"${iconSize==='md'?' selected':''}>Medianos</option>
-      <option value="lg"${iconSize==='lg'?' selected':''}>Grandes</option>
-      <option value="xl"${iconSize==='xl'?' selected':''}>Muy grandes</option>
-    </select>
-    <div class="sp"></div>
-    <select onchange="ct().sortBy=this.value;doSort()"><option value="name"${t.sortBy==='name'?' selected':''}>Nombre</option><option value="modified"${t.sortBy==='modified'?' selected':''}>Fecha de modificación</option><option value="created"${t.sortBy==='created'?' selected':''}>Fecha de creación</option><option value="size"${t.sortBy==='size'?' selected':''}>Tamaño</option><option value="type"${t.sortBy==='type'?' selected':''}>Tipo</option><option value="ext"${t.sortBy==='ext'?' selected':''}>Extensión</option></select>
-    <button class="tb" aria-label="Invertir orden" title="Invertir orden" onclick="ct().sortAsc=!ct().sortAsc;doSort()">${ar}</button>
-    <select onchange="ct().groupBy=this.value;doSort()"><option value="none"${t.groupBy==='none'?' selected':''}>Sin agrupar</option><option value="type"${t.groupBy==='type'?' selected':''}>Agrupar: tipo</option><option value="date"${t.groupBy==='date'?' selected':''}>Agrupar: fecha</option></select>
-    <div class="sp"></div>
-    <div class="vt"><button class="${t.vm==='grid'?'a':''}" aria-label="Vista de iconos" title="Vista de iconos" onclick="setVM('grid')">${DvgIcons.action('grid')}</button><button class="${t.vm==='list'?'a':''}" aria-label="Vista de lista" title="Vista de lista" onclick="setVM('list')">${DvgIcons.action('list')}</button><button class="${t.vm==='tiles'?'a':''}" aria-label="Vista de mosaicos" title="Vista de mosaicos" onclick="setVM('tiles')">${DvgIcons.action('tiles')}</button></div>
-    <div class="sp"></div>
-    <button class="tb" onclick="clearSession()" title="Limpiar historial y empezar de nuevo" aria-label="Limpiar historial">${DvgIcons.action('clear')}</button>
-    <button class="tb" onclick="toggleCacheFolder()" title="Guardar miniaturas de esta carpeta en caché">${DvgIcons.action('pin')} ${isFolderCached()?'En caché':'Caché'}</button>
-    <label class="theme-label" for="themeSelect">Tema</label><select id="themeSelect" aria-label="Tema de la aplicación" onchange="setTheme(this.value)"><option value="light"${settings.theme==='light'?' selected':''}>Claro</option><option value="dark"${settings.theme==='dark'?' selected':''}>Oscuro</option><option value="dvg"${settings.theme==='dvg'?' selected':''}>DVG OS</option></select>`;
+    ${barMenuButton('new','Nuevo','add','tb-new')}<div class="sp"></div>
+    ${icon('cut','Cortar',"copySelection('cut').catch(showAppError)",'Ctrl+X')}${icon('copy','Copiar',"copySelection('copy').catch(showAppError)",'Ctrl+C')}${icon('paste','Pegar',"pasteHere().catch(showAppError)",'Ctrl+V')}${icon('rename','Renombrar','renameSel()','F2')}${icon('trash','Mover a la papelera','deleteSel()','Supr')}<div class="sp"></div>
+    ${barMenuButton('sort','Ordenar',t.sortAsc?'up':'down')}${barMenuButton('view','Ver',t.vm==='list'?'list':t.vm==='tiles'?'tiles':'grid')}<div class="sp"></div>
+    <button class="tb" onclick="PowerTools.open()" title="Herramientas de la carpeta">${DvgIcons.action('tools')} Herramientas</button>
+    <button class="tb ico" id="terminal-here" title="Terminal integrada (F4)" aria-label="Terminal integrada" aria-keyshortcuts="F4 Shift+F4" aria-pressed="${terminalVisible}" onclick="openTerminalHere(undefined,true)">${DvgIcons.action('terminal')}</button>
+    ${barMenuButton('more','','more','ico',"Ver más")}
+    <div style="flex:1"></div>
+    <button class="tb${QuickPreview.isOpen()?' a':''}" id="preview-toggle" onclick="togglePreviewPane()" title="Panel de vista previa (Alt+P)" aria-controls="quick-preview" aria-expanded="${QuickPreview.isOpen()}">${DvgIcons.action('details')} Vista previa</button>`;
 }
+// Command-bar menus («Nuevo», «Ordenar», «Ver», «⋯») reuse the #ctx surface, like Windows flyouts.
+function barMenuButton(kind,label,iconName,extra='',aria=label){
+  return `<button class="tb tb-menu ${extra}" data-menu="${kind}" aria-haspopup="menu" aria-expanded="false" aria-label="${aria}" title="${aria}" onclick="openBarMenu('${kind}',this)">${DvgIcons.action(iconName)}${label?` ${label}${DvgIcons.action('chevronDown')}`:''}</button>`;
+}
+function renderViewToggle(){
+  const box=document.getElementById('view-toggle');if(!box)return;
+  const t=ct(),hidden=!t||isVirtualPage(t.path);box.hidden=hidden;if(hidden)return;
+  const b=(vm,label,name)=>`<button class="${t.vm===vm?'a':''}" aria-pressed="${t.vm===vm}" aria-label="${label}" title="${label}" onclick="setVM('${vm}')">${DvgIcons.action(name)}</button>`;
+  box.innerHTML=b('grid','Iconos','grid')+b('list','Detalles','list')+b('tiles','Mosaicos','tiles');
+}
+const menuItem=(label,action,{icon='',hint='',checked=null,radio=false,disabled=false,attrs=''}={})=>
+  `<button class="ci" role="${checked===null?'menuitem':radio?'menuitemradio':'menuitemcheckbox'}"${checked===null?'':` aria-checked="${!!checked}"`}${disabled?' disabled':''} ${attrs} onclick="hideCtx();${action}"><span class="ck">${checked?DvgIcons.action(radio?'dot':'check'):icon?DvgIcons.action(icon):''}</span><span class="cl">${label}</span>${hint?`<span class="hint">${hint}</span>`:''}</button>`;
+const menuSep='<div class="csp" role="separator"></div>';
+const menuHead=text=>`<div class="cmh" role="presentation">${text}</div>`;
+function barMenuHtml(kind){
+  const t=ct();
+  if(kind==='new')return menuItem('Carpeta','newFolder()',{icon:'folder',hint:'Ctrl+Mayús+N'})+menuSep+
+    menuItem('Pestaña','addTab(ct().path)',{icon:'add',hint:'Ctrl+T'})+menuItem('Ventana','openInNewWindow(ct().path)',{icon:'window',hint:'Ctrl+N'});
+  if(kind==='sort'){
+    const by=(v,l)=>menuItem(l,`setSortBy('${v}')`,{checked:t.sortBy===v,radio:true});
+    const group=(v,l)=>menuItem(l,`setGroupBy('${v}')`,{checked:t.groupBy===v,radio:true});
+    return by('name','Nombre')+by('modified','Fecha de modificación')+by('created','Fecha de creación')+by('type','Tipo')+by('size','Tamaño')+by('ext','Extensión')+menuSep+
+      menuItem('Ascendente','setSortAsc(true)',{checked:t.sortAsc,radio:true})+menuItem('Descendente','setSortAsc(false)',{checked:!t.sortAsc,radio:true})+menuSep+
+      menuHead('Agrupar por')+group('none','Ninguno')+group('type','Tipo')+group('date','Fecha de modificación');
+  }
+  if(kind==='view'){
+    const size=(v,l,n)=>menuItem(l,`setView('grid','${v}')`,{checked:t.vm==='grid'&&iconSize===v,radio:true,hint:'Ctrl+Mayús+'+n});
+    return size('xl','Iconos muy grandes',1)+size('lg','Iconos grandes',2)+size('md','Iconos medianos',3)+size('sm','Iconos pequeños',4)+
+      menuItem('Detalles',"setView('list')",{checked:t.vm==='list',radio:true,hint:'Ctrl+Mayús+6'})+menuItem('Mosaicos',"setView('tiles')",{checked:t.vm==='tiles',radio:true,hint:'Ctrl+Mayús+7'})+menuSep+
+      menuHead('Mostrar')+menuItem('Elementos ocultos','toggleHidden().catch(showAppError)',{checked:showHidden(),hint:'Ctrl+H'})+menuItem('Panel de vista previa','togglePreviewPane()',{checked:QuickPreview.isOpen(),hint:'Alt+P'})+
+      menuItem('Dos paneles','toggleSplit()',{checked:splitOn})+menuItem('Pantalla completa','api.winToggleFullScreen()',{checked:fxIsFS,hint:'F11'});
+  }
+  if(kind==='more'){
+    const virtual=isVirtualPage(t.path);
+    return menuItem('Deshacer','FileTools.undo().catch(showAppError)',{icon:'undo',hint:'Ctrl+Z'})+
+      menuItem('Seleccionar todo','selectAllEntries()',{icon:'selectAll',hint:'Ctrl+A',disabled:virtual})+menuItem('No seleccionar nada','selectNoEntries()',{disabled:virtual})+menuItem('Invertir selección','invertSelection()',{disabled:virtual})+menuSep+
+      menuItem('Abrir terminal aquí','openTerminalHere(undefined,true)',{icon:'terminal',hint:'F4',checked:terminalVisible||null,disabled:virtual})+
+      menuItem('Abrir en Fotos','openPhotosGallery()',{icon:'image',disabled:virtual})+menuItem('Copiar ruta',`copyPathText('${esc(t.path)}')`,{icon:'copy',disabled:virtual})+menuSep+
+      menuItem('Guardar miniaturas en caché','toggleCacheFolder().catch(showAppError)',{checked:isFolderCached(),disabled:virtual})+
+      menuItem('Limpiar historial de sesión','clearSession()',{icon:'clear'})+menuSep+
+      menuItem('Propiedades',`showProps('${esc(t.path)}')`,{icon:'info',hint:'Alt+Entrar',disabled:virtual})+
+      menuItem('Ajustes','CloudSync.openSettings().catch(showAppError)',{icon:'settings'});
+  }
+  return '';
+}
+let ctxAnchor=null,ctxDismissedAnchor=null,ctxDismissedAt=0;
+function openBarMenu(kind,button){
+  if(!button)return;
+  if(ctxDismissedAnchor===button&&Date.now()-ctxDismissedAt<800){ctxDismissedAnchor=null;return;}
+  ctxDismissedAnchor=null;
+  const m=document.getElementById('ctx');
+  m.innerHTML=barMenuHtml(kind);m.setAttribute('role','menu');m.setAttribute('aria-label',button.getAttribute('aria-label')||'');
+  ctxAnchor=button;button.setAttribute('aria-expanded','true');
+  m.style.maxHeight='';m.style.display='block';
+  const r=button.getBoundingClientRect();
+  m.style.left=Math.max(4,Math.min(r.left,innerWidth-m.offsetWidth-4))+'px';
+  m.style.top=Math.max(4,Math.min(r.bottom+4,innerHeight-m.offsetHeight-4))+'px';
+  m.querySelector('button.ci:not(:disabled)')?.focus({preventScroll:true});
+}
+function setSortBy(v){const t=ct();if(!t)return;t.sortBy=v;doSort();}
+function setSortAsc(asc){const t=ct();if(!t)return;t.sortAsc=asc;doSort();}
+function setGroupBy(v){const t=ct();if(!t)return;t.groupBy=v;doSort();}
+function setView(vm,size){if(size&&size!==iconSize)setIconSize(size);setVM(vm);}
+function selectAllEntries(){const t=ct();if(!t||isVirtualPage(t.path))return;t.sel=new Set(t.filtered.map(entry=>entry.path));syncSelectionCSS();}
+function selectNoEntries(){const t=ct();if(!t)return;t.sel.clear();syncSelectionCSS();}
+function invertSelection(){const t=ct();if(!t||isVirtualPage(t.path))return;t.sel=new Set(t.filtered.filter(entry=>!t.sel.has(entry.path)).map(entry=>entry.path));syncSelectionCSS();}
 function isFolderCached(){return memory.cachedFolders&&memory.cachedFolders.includes(ct()?.path)}
 async function toggleCacheFolder(){
   const p=ct().path;
@@ -727,7 +796,7 @@ async function loadDirInto(pane){
   try{
     await syncFolderWatches();
     if(stale())return;
-    r=await api.readdirPaged(dir,0,500,!!NetworkView.mountOrigin(t));
+    r=await api.readdirPaged(dir,0,500,!!NetworkView.mountOrigin(t),null,showHidden());
   }finally{
     if(!stale()){pane.loading=false;scheduleFolderRefresh(pane);}
   }
@@ -742,6 +811,7 @@ async function loadDirInto(pane){
   }
 
   t.entries=r.entries;
+  loadFolderSpace(dir);
   if(pane===focusedPane())applyPerformance(dir).then(()=>{
     if(!stale())return refreshExistingIndex(pane,dir,null);
   }).catch(showAppError);
@@ -752,7 +822,7 @@ async function loadDirInto(pane){
     const loadMore=async()=>{
       if(stale())return;
       try{
-        const r2=await api.readdirPaged(dir,offset,500,false,r.snapshot);
+        const r2=await api.readdirPaged(dir,offset,500,false,r.snapshot,showHidden());
         if(stale())return;
         if(r2.expired){await loadDirInto(pane);return;}
         if(!r2.ok)throw Error(r2.error);
@@ -790,6 +860,8 @@ function syncFolderWatches(){
   return watchRegistration;
 }
 function folderChanged({folder,names}){
+  // The watcher reports hidden names too. Without hidden files on, they change nothing on screen.
+  if(names&&!showHidden()){names=names.filter(name=>!name.startsWith('.'));if(!names.length)return;}
   for(const pane of panes){
     const path=tabOfPane(pane)?.path;
     if(!path||watchPath(path)!==folder)continue;
@@ -825,7 +897,7 @@ async function refreshChangedFolder(pane,names){
   }
   const entries=[];
   for(let offset=0;;offset+=1000){
-    const page=names?await api.folderEntries(folder,[...names]):await api.readdirPaged(folder,offset,1000);
+    const page=names?await api.folderEntries(folder,[...names]):await api.readdirPaged(folder,offset,1000,false,null,showHidden());
     if(!current())return;
     // An edit can start while a page is in flight. Leave the input and scroll intact.
     if(pane.el.querySelector('.rename-input')||dragState||rbState){pane.dirtyFolder=folder;pane.changedNames=null;return;}
@@ -853,6 +925,7 @@ async function refreshChangedFolder(pane,names){
     }
   }
   if(!changed&&!previous.size)return;
+  loadFolderSpace(folder);
   for(const path of previous.keys()){
     t.sel.delete(path);
     delete thumbCache[path];
@@ -923,7 +996,7 @@ function editAddress(){
 // Sidebar folders: right-click menu and middle-click → new tab, like folders in the file list.
 function sbFolderAttrs(p){return ` oncontextmenu="showSbCtx(event,'${esc(p)}')" onauxclick="if(event.button===1){event.preventDefault();addTab('${esc(p)}')}"`;}
 // Show the shared #ctx menu at the pointer, kept fully inside the window.
-function placeCtx(m,ev){m.style.maxHeight='';m.style.display='block';m.style.left=Math.max(4,Math.min(ev.clientX,innerWidth-m.offsetWidth-4))+'px';m.style.top=Math.max(4,Math.min(ev.clientY,innerHeight-m.offsetHeight-4))+'px';}
+function placeCtx(m,ev){m.setAttribute('role','menu');m.style.maxHeight='';m.style.display='block';m.style.left=Math.max(4,Math.min(ev.clientX,innerWidth-m.offsetWidth-4))+'px';m.style.top=Math.max(4,Math.min(ev.clientY,innerHeight-m.offsetHeight-4))+'px';}
 const ctxHint=text=>`<span style="margin-left:auto;color:var(--t3)">${text}</span>`;
 function showSbCtx(ev,path,extra=''){
   ev.preventDefault();ev.stopPropagation();
@@ -986,27 +1059,23 @@ async function toggleSavedFolder(list,p){
 }
 function renderSB(){
   const t=ct(),sb=document.getElementById('sidebar');
-  const quick=[{n:'Inicio',i:'folder-home',p:qp.home},{n:'Escritorio',i:'computer',p:qp.desktop},{n:'Documentos',i:'folder-documents',p:qp.documents},{n:'Descargas',i:'folder-downloads',p:qp.downloads},{n:'Música',i:'folder-music',p:qp.music},{n:'Imágenes',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos},{n:'Papelera',i:'trash',p:qp.trash}];
-  let h='<div class="st">Acceso rápido</div>';
-  for(const q of quick){
-    if(!q.p)continue;
-    const name=q.p===qp.home||q.p===qp.trash?q.n:(q.p.split('/').filter(Boolean).pop()||q.n);
-    h+=`<div class="si${t.path===q.p?' a':''}" onclick="${q.p===qp.trash?'FileTools.trash()':`nav('${esc(q.p)}')`}"${q.p===qp.trash?' oncontextmenu="showTrashCtx(event)"':sbFolderAttrs(q.p)}><span class="ico">${DvgIcons.asset(q.i)}</span>${escAttr(name)}</div>`;
-  }
-  h+=`<div class="st">Favoritos <button title="Agregar favorito" aria-label="Agregar favorito" onclick="addFav()">${DvgIcons.action('add')}</button></div>`;
-  for(let i=0;i<bm.favourites.length;i++){
-    const f=bm.favourites[i],n=f.split('/').filter(Boolean).pop()||'/';
-    h+=`<div class="si${t.path===f?' a':''}" onclick="nav('${esc(f)}')"${sbFolderAttrs(f)}><span class="ico">${DvgIcons.asset('folder-favorite')}</span>${escAttr(n)}<span class="rm" title="Quitar favorito" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span></div>`;
-  }
+  const item=(path,label,icon,attrs='',extra='',cls='')=>`<div class="si${cls}${t.path===path?' a':''}" ${attrs}><span class="ico">${icon}</span><span class="sn">${escAttr(label)}</span>${extra}</div>`;
+  const folderName=(p,fallback)=>p===qp.home||p===qp.trash?fallback:(p.split('/').filter(Boolean).pop()||fallback);
+  const quick=[{n:'Escritorio',i:'computer',p:qp.desktop},{n:'Documentos',i:'folder-documents',p:qp.documents},{n:'Descargas',i:'folder-downloads',p:qp.downloads},{n:'Música',i:'folder-music',p:qp.music},{n:'Imágenes',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos}];
+  let h=item(qp.home,'Inicio',DvgIcons.asset('folder-home'),`onclick="nav('${esc(qp.home)}')"${sbFolderAttrs(qp.home)}`);
+  h+=`<div class="sb-sep"></div><div class="st">Acceso rápido <button title="Anclar la carpeta actual a Acceso rápido" aria-label="Anclar la carpeta actual" onclick="addFav()">${DvgIcons.action('pin')}</button></div>`;
+  for(const q of quick)if(q.p)h+=item(q.p,folderName(q.p,q.n),DvgIcons.asset(q.i),`onclick="nav('${esc(q.p)}')"${sbFolderAttrs(q.p)}`);
+  // Favoritos and Marcadores keep their own lists; they appear together like pinned folders.
+  bm.favourites.forEach((f,i)=>{h+=item(f,f.split('/').filter(Boolean).pop()||'/',DvgIcons.asset('folder-favorite'),`onclick="nav('${esc(f)}')"${sbFolderAttrs(f)} title="${escAttr(f)}"`,`<span class="rm" title="Quitar de Favoritos" onclick="event.stopPropagation();rmFav(${i})">${DvgIcons.action('close')}</span>`);});
+  bm.bookmarks.forEach((b2,i)=>{h+=item(b2,b2.split('/').filter(Boolean).pop()||'/',`<span class="ico-action">${DvgIcons.action('bookmark')}</span>`,`onclick="nav('${esc(b2)}')"${sbFolderAttrs(b2)} title="${escAttr(b2)}"`,`<span class="rm" title="Quitar marcador" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span>`);});
   h+='<div id="nr-pins"></div>';
-  h+=`<div class="st">Marcadores <button title="Agregar marcador" aria-label="Agregar marcador" onclick="addBm()">${DvgIcons.action('add')}</button></div>`;
-  for(let i=0;i<bm.bookmarks.length;i++){
-    const b2=bm.bookmarks[i],n=b2.split('/').filter(Boolean).pop()||'/';
-    h+=`<div class="si${t.path===b2?' a':''}" onclick="nav('${esc(b2)}')"${sbFolderAttrs(b2)}><span class="ico">${DvgIcons.action('bookmark')}</span>${escAttr(n)}<span class="rm" title="Quitar marcador" onclick="event.stopPropagation();rmBmk(${i})">${DvgIcons.action('close')}</span></div>`;
-  }
-  h+=`<div class="st">Accesos de red <button title="Añadir equipo de red" aria-label="Añadir equipo de red" onclick="showServerDialog()">${DvgIcons.action('add')}</button></div>`;
-  h+=`<button class="si nr-shortcut${t.path===NetworkView.root?' a':''}" onclick="nav(NetworkView.root)">${DvgIcons.asset('network')} Red</button>`;
-  h+='<div id="nr-shortcuts"></div>';
+  if(qp.trash)h+=item(qp.trash,'Papelera',DvgIcons.asset('trash'),'onclick="FileTools.trash()" oncontextmenu="showTrashCtx(event)"');
+  h+='<div class="sb-sep"></div>';
+  h+=`<button class="si nr-shortcut${t.path===ComputerView.root?' a':''}" onclick="nav(ComputerView.root)"><span class="ico">${DvgIcons.asset('computer')}</span><span class="sn">Este equipo</span></button>`;
+  h+=item('/','Raíz (/)',DvgIcons.asset('drive'),`onclick="nav('/')"${sbFolderAttrs('/')}`,'',' sub');
+  h+='<div id="sb-devices" class="sb-group"></div><div class="sb-sep"></div>';
+  h+=`<div class="sb-row"><button class="si nr-shortcut${t.path===NetworkView.root?' a':''}" onclick="nav(NetworkView.root)"><span class="ico">${DvgIcons.asset('network')}</span><span class="sn">Red</span></button><button class="sb-add" title="Añadir equipo de red" aria-label="Añadir equipo de red" onclick="showServerDialog()">${DvgIcons.action('add')}</button></div>`;
+  h+='<div id="nr-shortcuts" class="sb-group"></div><div class="sb-group">';
   for(let i=0;i<netLoc.locations.length;i++){
     const nl=netLoc.locations[i],state=NetworkManagement.statusFor(nl);
     const connected=state.state==='connected',busy=state.state==='disconnecting';
@@ -1015,13 +1084,10 @@ function renderSB(){
     else if(!busy)h+=`<button onclick="mountNet(${i})" title="Volver a conectar">Conectar</button>`;
     h+=`<button onclick="rmNet(${i})" title="Quitar acceso guardado" aria-label="Quitar acceso ${escAttr(nl.name||nl.host)}">${DvgIcons.action('close')}</button></div></div>`;
   }
-  h+='<div class="st" style="margin-top:8px">Sistema</div>';
-  h+=`<button class="si nr-shortcut${t.path===ComputerView.root?' a':''}" onclick="nav(ComputerView.root)"><span class="ico">${DvgIcons.asset('computer')}</span>Este equipo</button>`;
-  h+=`<div class="si" onclick="nav('/')"${sbFolderAttrs('/')}><span class="ico">${DvgIcons.asset('drive')}</span>Raíz (/)</div>`;
-  sb.innerHTML=h;
+  sb.innerHTML=h+'</div>';
   NetworkView.appendPins(document.getElementById('nr-pins'));
   const shortcuts=document.getElementById('nr-shortcuts');if(shortcuts)NetworkView.appendSidebar(shortcuts);
-  window.FileTools?.appendDevices(sb);
+  window.FileTools?.appendDevices(document.getElementById('sb-devices'));
 }
 
 // ═══ BUILD CONTENT — builds DOM once, then thumbs load into existing elements ═══
@@ -1072,7 +1138,7 @@ function buildContent(pane,scrollOnly=false){
     if(isGrid)html+='<div class="gv">';
     if(isTile)html+='<div class="tv">';
     for(const e of items){
-      const p=esc(e.path),sel=t.sel.has(e.path)?'sel':'';
+      const p=esc(e.path),sel=(t.sel.has(e.path)?'sel':'')+(e.name.startsWith('.')?' hid':'');
       // data-path / data-isdir drive the mouse-emulated internal drag (see drag section).
       // In search results, show the containing subfolder on hover (and in the Modified column).
       const isResult=e.searchLoc!=null&&e.searchLoc!=='';
@@ -1284,13 +1350,26 @@ function selBelow(path=selectedEntries(ct()).at(-1)?.path){
   syncSelectionCSS();
 }
 
-function updTitle(){document.getElementById('ttl').textContent=(isVirtualPage(ct().path)?virtualLabel(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Explorador de archivos'}
+function updTitle(){document.getElementById('ttl').textContent=(isVirtualPage(ct().path)?virtualLabel(ct().path):(ct().path.split('/').filter(Boolean).pop()||'/'))+ ' — Tanatl'}
 function syncPreviewSelection(selection=selectedEntries(ct())){QuickPreview.syncSelection(selection,ct()?.path||'');}
 function togglePreviewPane(){syncPreviewSelection();QuickPreview.toggle();}
 function previewItem(path,large=false){
   const t=ct(),entry=t?.filtered.find(item=>item.path===path);
   if(entry){t.sel=new Set([path]);t.cursor=t.anchor=path;syncSelectionCSS();}
   if(large)QuickPreview.openLarge(entry||path);else QuickPreview.open(entry||path);
+}
+// Free space on the disk that holds each open folder, as Windows shows it in Explorer.
+const folderSpaces=new Map();
+async function loadFolderSpace(path){
+  let space=null;
+  try{const r=await api.folderSpace(path);if(r?.ok===1)space=r;}catch{}
+  if(folderSpaces.size>64&&!folderSpaces.has(path))folderSpaces.delete(folderSpaces.keys().next().value);
+  folderSpaces.set(path,space);
+  if(ct()?.path===path)updStat();
+}
+function spaceText(path){
+  const space=folderSpaces.get(path);
+  return space?`${ComputerView.size(space.free)} libres de ${ComputerView.size(space.total)}`:'';
 }
 function updStat(){
   const t=ct();if(!t)return;
@@ -1305,10 +1384,10 @@ function updStat(){
     else s=`${t.filtered.length} resultado${t.filtered.length===1?'':'s'} para “${t.search}”${t.searchCapped?' (límite alcanzado; afina la búsqueda)':''}`;
     if(t.searchReadLimited)s+=' · Se alcanzó un límite de lectura de contenido';
     if(t.searchError)s+=` · ${t.searchError}`;
-    if(count)s+=`  |  ${count} seleccionados`;
+    if(count)s+=`   ·   ${count} ${count===1?'elemento seleccionado':'elementos seleccionados'}`;
     document.getElementById('status').textContent=s; return;
   }
-  const imgs=t.filtered.filter(e=>e.isImage).length,dirs=t.filtered.filter(e=>e.isDirectory).length,files=t.filtered.length-dirs;let s=`${t.filtered.length} elementos`;if(dirs)s+=` · ${dirs} carpetas`;if(files)s+=` · ${files} archivos`;if(imgs)s+=` · ${imgs} imágenes`;if(count)s+=`  |  ${count} seleccionados`;document.getElementById('status').textContent=s}
+  const n=t.filtered.length;let s=`${n} ${n===1?'elemento':'elementos'}`;if(count){s+=`   ·   ${count} ${count===1?'elemento seleccionado':'elementos seleccionados'}`;const files=selection.filter(e=>!e.isDirectory);if(files.length)s+=`  ${fmt(files.reduce((sum,e)=>sum+(e.size||0),0))}`;}const space=spaceText(t.path);if(space)s+=`   ·   ${space}`;document.getElementById('status').textContent=s}
 
 // Resource monitor — visible windows update every 10 seconds
 setInterval(async()=>{
@@ -1501,7 +1580,7 @@ async function applyTransferResult(result){
 Transfers.configure({onResult:applyTransferResult});
 QuickPreview.configure({onVisibilityChange(open){
   const button=document.getElementById('preview-toggle');
-  button?.setAttribute('aria-expanded',String(open));
+  button?.setAttribute('aria-expanded',String(open));button?.classList.toggle('a',open);
   if(settings.previewPane===open)return;
   settings.previewPane=open;
   saveSettings().then(result=>{if(result?.ok===0)showAppError('No se pudo guardar la vista previa: '+result.error);}).catch(showAppError);
@@ -1751,9 +1830,18 @@ function wirePane(pane){
     if(!path?.startsWith('/')||isVirtualPage(path)||event.defaultPrevented||
       event.target.closest('button,input,textarea,select,[contenteditable]'))return;
     event.preventDefault();
-    const menu=document.getElementById('ctx');
-    menu.innerHTML=`<button class="ci" onclick="openTerminalHere('${esc(path)}')">${DvgIcons.action('terminal')} Abrir terminal aquí </button>`;
+    const menu=document.getElementById('ctx'),p=esc(path);
+    if(focusedPane()!==pane)setFocus(panes.indexOf(pane));
+    menu.setAttribute('role','menu');menu.setAttribute('aria-label','Acciones de la carpeta');
+    menu.innerHTML=menuItem('Ver…',"openBarMenu('view',document.querySelector('#toolbar [data-menu=view]'))",{icon:'grid'})+menuItem('Ordenar por…',"openBarMenu('sort',document.querySelector('#toolbar [data-menu=sort]'))",{icon:'up'})+
+      menuItem('Actualizar','refreshPane().catch(showAppError)',{icon:'refresh',hint:'F5'})+menuSep+
+      menuItem('Pegar','pasteHere().catch(showAppError)',{icon:'paste',hint:'Ctrl+V'})+menuItem('Deshacer','FileTools.undo().catch(showAppError)',{icon:'undo',hint:'Ctrl+Z'})+menuSep+
+      menuItem('Nueva carpeta','newFolder()',{icon:'folder',hint:'Ctrl+Mayús+N'})+menuItem('Seleccionar todo','selectAllEntries()',{icon:'selectAll',hint:'Ctrl+A'})+menuSep+
+      menuItem('Abrir terminal aquí',`openTerminalHere('${p}')`,{icon:'terminal',hint:'F4'})+menuItem('Copiar ruta',`copyPathText('${p}')`,{icon:'copy'})+menuSep+
+      menuItem('Propiedades',`showProps('${p}')`,{icon:'info',hint:'Alt+Entrar'});
     placeCtx(menu,event);
+    if(ctxFromKeyboard)menu.querySelector('button.ci')?.focus({preventScroll:true});
+    ctxFromKeyboard=false;
   });
   el.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';clearDropHi();NetworkView.dropTarget(e.target)?.classList.add('dov');});
   el.addEventListener('dragleave',e=>{if(!el.contains(e.relatedTarget))clearDropHi();});
@@ -1871,7 +1959,7 @@ api.onNativeDrag(event=>{
 });
 
 // ═══ CONTEXT MENU ═══
-function showCtx(ev,path,isDir,isImage,isVideo){ev.preventDefault();ev.stopPropagation();const m=document.getElementById('ctx');let h='';
+function fullCtxItems(path,isDir,isImage,isVideo){let h='';
 h+=`<button class="ci" onclick="openItem('${esc(path)}',${isDir});hideCtx()">${DvgIcons.action('folder')} Abrir</button>`;
 if(isDir)h+=`<button class="ci" onclick="addTab('${esc(path)}');hideCtx()">${DvgIcons.action('add')} Abrir en nueva pestaña</button>`;
 if(isDir)h+=`<button class="ci" onclick="openInNewWindow('${esc(path)}')">${DvgIcons.action('window')} Abrir en nueva ventana</button>`;
@@ -1884,12 +1972,12 @@ if(!isDir&&isVideo)h+=`<button class="ci" onclick="previewItem('${esc(path)}',tr
 if(!isDir&&/\.zip$/i.test(path))h+=`<button class="ci" onclick="hideCtx();ZipPhotos.open('${esc(path)}').catch(showAppError)">${DvgIcons.action('image')} Ver fotos del ZIP</button>`;
 h+=`<button class="ci" onclick="openTerminalHere('${esc(isDir?path:parentFolder(path))}')">${DvgIcons.action('terminal')} Abrir terminal aquí</button>`;
 h+='<div class="csp"></div>';
-h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'cut'});hideCtx()">${DvgIcons.action('cut')} Cortar</button>`;
-h+=`<button class="ci" onclick="api.clipSet({paths:['${esc(path)}'],action:'copy'});hideCtx()">${DvgIcons.action('copy')} Copiar</button>`;
+h+=`<button class="ci" onclick="hideCtx();copySelection('cut').catch(showAppError)">${DvgIcons.action('cut')} Cortar</button>`;
+h+=`<button class="ci" onclick="hideCtx();copySelection('copy').catch(showAppError)">${DvgIcons.action('copy')} Copiar</button>`;
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="renCtx('${esc(path)}')">${DvgIcons.action('rename')} Renombrar</button>`;
-h+=`<button class="ci" onclick="delCtx('${esc(path)}')">${DvgIcons.action('trash')} Papelera</button>`;
-h+=`<button class="ci" onclick="permDelCtx('${esc(path)}')">${DvgIcons.action('warning')} Eliminar permanentemente</button>`;
+h+=`<button class="ci" onclick="delCtx('${esc(path)}',true)">${DvgIcons.action('trash')} Papelera</button>`;
+h+=`<button class="ci" onclick="permDelCtx('${esc(path)}',true)">${DvgIcons.action('warning')} Eliminar permanentemente</button>`;
 h+='<div class="csp"></div>';
 h+=`<button class="ci" onclick="selAbove('${esc(path)}');hideCtx()">${DvgIcons.action('up')} Seleccionar anteriores</button>`;
 h+=`<button class="ci" onclick="selBelow('${esc(path)}');hideCtx()">${DvgIcons.action('down')} Seleccionar siguientes</button>`;
@@ -1898,23 +1986,84 @@ if(isDir){h+='<div class="csp"></div>';const pin=NetworkView.pinAction(path);
   else h+=`<button class="ci" onclick="addFavP('${esc(path)}')">${DvgIcons.action('star')} Favorito</button>`;h+=`<button class="ci" onclick="addBmP('${esc(path)}')">${DvgIcons.action('bookmark')} Marcador</button>`}
 h+='<div class="csp"></div>';h+=`<button class="ci" onclick="showProps('${esc(path)}')">${DvgIcons.action('info')} Propiedades</button>`;
 h+=`<button class="ci" onclick="showOpenWith('${esc(path)}')">${DvgIcons.action('tools')} Abrir con…</button>`;
-m.innerHTML=h;FileTools.context(m,path,isDir);m.style.left=Math.min(ev.clientX,innerWidth-220)+'px';m.style.top=Math.min(ev.clientY,innerHeight-300)+'px';m.style.display='block'}
-function hideCtx(){document.getElementById('ctx').style.display='none'}
+return h;}
+function compactCtxItems(path,isDir,isImage,isVideo){
+  const p=esc(path),t=ct(),quick=(name,label,action)=>`<button class="ci" role="menuitem" title="${label}" aria-label="${label}" onclick="hideCtx();${action}">${DvgIcons.action(name)}<span class="vh">${label}</span></button>`;
+  let h=`<div class="ctx-quick" role="group" aria-label="Acciones rápidas">${quick('cut','Cortar',"copySelection('cut').catch(showAppError)")}${quick('copy','Copiar',"copySelection('copy').catch(showAppError)")}${quick('rename','Renombrar',`renCtx('${p}')`)}${quick('trash','Papelera',`delCtx('${p}',true)`)}</div>`;
+  h+=menuItem('<strong>Abrir</strong>',`openItem('${p}',${isDir})`,{icon:isDir?'folder':'open',hint:'Entrar'});
+  if(isDir){h+=menuItem('Abrir en nueva pestaña',`addTab('${p}')`,{icon:'add',hint:'Clic central'});h+=menuItem('Abrir en nueva ventana',`openInNewWindow('${p}')`,{icon:'window'});}
+  else h+=menuItem('Abrir con…',`showOpenWith('${p}')`,{icon:'tools'});
+  if(t?.search.trim()&&t.filtered.some(entry=>entry.path===path))h+=menuItem('Mostrar en su carpeta',`openResultLocation('${p}').catch(showAppError)`,{icon:'folder'});
+  if(isImage)h+=menuItem('Ver en Fotos',`openInPhotos('${p}')`,{icon:'image'});
+  if(!isDir&&/\.zip$/i.test(path))h+=menuItem('Ver fotos del ZIP',`ZipPhotos.open('${p}').catch(showAppError)`,{icon:'image'});
+  if(!isDir)h+=menuItem(isVideo?'Ver video en Tanatl':'Vista previa grande',`previewItem('${p}',true)`,{icon:'eye',hint:'Espacio'});
+  h+=menuSep;
+  if(isDir){
+    const pin=NetworkView.pinAction(path);
+    h+=pin?menuItem(pin.label,`NetworkView.pinPath('${p}',${pin.enable}).catch(showAppError)`,{icon:'pin',attrs:'data-pin-folder'})
+      :menuItem(bm.favourites.includes(path)?'Quitar de Favoritos':'Agregar a Favoritos',`toggleSavedFolder('favourites','${p}').catch(showAppError)`,{icon:'star'});
+  }
+  h+=menuItem('Copiar ruta',`copyPathText('${p}')`,{icon:'copy'});
+  h+=menuItem('Propiedades',`showProps('${p}')`,{icon:'info',hint:'Alt+Entrar'});
+  return h;
+}
+// Like Windows 11: right-click selects the item first, so every action applies to what was clicked.
+function showCtx(ev,path,isDir,isImage,isVideo,full=!!ev?.shiftKey){
+  ev.preventDefault();ev.stopPropagation();
+  const t=ct(),m=document.getElementById('ctx');
+  if(t&&!t.sel.has(path)&&t.filtered.some(entry=>entry.path===path)){t.sel=new Set([path]);t.cursor=t.anchor=path;syncSelectionCSS();}
+  m.setAttribute('role','menu');m.setAttribute('aria-label','Acciones del elemento');
+  if(full){m.innerHTML=fullCtxItems(path,isDir,isImage,isVideo);FileTools.context(m,path,isDir);}
+  else{
+    m.innerHTML=compactCtxItems(path,isDir,isImage,isVideo);FileTools.context(m,path,isDir);
+    const more=document.createElement('div');more.innerHTML=menuSep+menuItem('Mostrar más opciones','',{icon:'more',hint:'Mayús+F10'});
+    more.querySelector('button').onclick=()=>showCtx({preventDefault(){},stopPropagation(){},clientX:parseFloat(m.style.left)||ev.clientX,clientY:parseFloat(m.style.top)||ev.clientY},path,isDir,isImage,isVideo,true);
+    m.append(...more.childNodes);
+  }
+  placeCtx(m,ev);
+  if(ctxFromKeyboard||full)m.querySelector('button.ci:not(:disabled)')?.focus({preventScroll:true});
+  ctxFromKeyboard=false;
+}
+function hideCtx(){
+  const m=document.getElementById('ctx'),hadFocus=!!m.contains?.(document.activeElement),anchor=ctxAnchor;
+  m.style.display='none';
+  if(anchor){anchor.setAttribute('aria-expanded','false');ctxAnchor=null;}
+  if(hadFocus)(anchor?.isConnected?anchor:focusedPane()?.el)?.focus?.({preventScroll:true});
+}
 // WebKit's own Atrás/Adelante/Recargar menu makes no sense in a file manager; keep it only for text fields.
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea,[contenteditable],#quick-preview'))e.preventDefault();});
 // Use mousedown instead of click — click fires after contextmenu and hides the menu immediately
-document.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('.ctx'))hideCtx()});
-function renCtx(path){hideCtx();startRename(path).catch(showAppError);}
-async function delCtx(path){
+document.addEventListener('mousedown',e=>{
+  if(e.button!==0||e.target.closest('.ctx'))return;
+  // A second click on the button of an open command-bar menu closes it instead of reopening it.
+  ctxDismissedAnchor=ctxAnchor&&document.getElementById('ctx').style.display==='block'&&e.target.closest('.tb-menu')===ctxAnchor?ctxAnchor:null;ctxDismissedAt=Date.now();
   hideCtx();
+});
+// Menus: arrows move between entries, Esc closes and returns to the button, Tab leaves.
+document.addEventListener('keydown',e=>{
+  const m=document.getElementById('ctx');if(m.style.display!=='block')return;
+  const items=[...m.querySelectorAll('button.ci:not(:disabled)')],i=items.indexOf(document.activeElement);
+  if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();const anchor=ctxAnchor;hideCtx();anchor?.focus();return;}
+  if(e.key==='Tab'){hideCtx();return;}
+  const next={ArrowDown:i+1,ArrowUp:i<0?items.length-1:i-1,Home:0,End:items.length-1}[e.key];
+  if(next===undefined||!items.length)return;
+  e.preventDefault();e.stopImmediatePropagation();
+  items[(next+items.length)%items.length].focus({preventScroll:true});
+},true);
+function renCtx(path){hideCtx();startRename(path).catch(showAppError);}
+// From the menu of a selected item, a multiple selection goes to the trash together (as in Windows).
+async function delCtx(path,selection=false){
+  hideCtx();
+  if(selection&&selectedEntries(ct()).length>1&&ct().sel.has(path))return deleteSel();
   const name=path.split('/').pop();
   if(await uiConfirm(`¿Enviar "${name}" a la papelera?
 
 ${path}`,{title:'Mover a la papelera',acceptLabel:'Mover a la papelera'}))
     await trashEntries([{path,name}]);
 }
-async function permDelCtx(path){
+async function permDelCtx(path,selection=false){
   hideCtx();
+  if(selection&&selectedEntries(ct()).length>1&&ct().sel.has(path))return permDeleteSel();
   await permanentlyDeleteEntries([{path,name:path.split('/').pop()}]);
 }
 async function openResultLocation(path){
@@ -2036,8 +2185,13 @@ document.addEventListener('keydown',e=>{
   if(e.ctrlKey&&(e.key==='v'||e.key==='V')){e.preventDefault();pasteHere();return;}
   if(e.ctrlKey&&(e.key==='t'||e.key==='T')){e.preventDefault();addTab(ct().path);return;}
   if(e.ctrlKey&&(e.key==='w'||e.key==='W')){e.preventDefault();closeTab(focusedPane()?.tabId);return;}
-  if(e.ctrlKey&&(e.key==='a'||e.key==='A')){e.preventDefault();ct().sel=new Set(ct().filtered.map(entry=>entry.path));syncSelectionCSS();return;}
+  if(e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='h'){e.preventDefault();toggleHidden().catch(showAppError);return;}
+  if(e.ctrlKey&&(e.key==='a'||e.key==='A')){e.preventDefault();selectAllEntries();return;}
   if(e.key==='F6'){e.preventDefault();if(panes.length>1)setFocus((focusedPaneIdx+1)%panes.length);return;}
+  if(e.altKey&&e.key==='Enter'){e.preventDefault();const entry=selectedEntries(ct())[0];showProps(entry?.path||ct().path);return;}
+  if(e.ctrlKey&&e.key==='Tab'){e.preventDefault();const i=tabs.findIndex(tab=>tab.id===focusedPane()?.tabId);if(tabs.length>1)switchTab(tabs[(i+(e.shiftKey?-1:1)+tabs.length)%tabs.length].id);return;}
+  if(e.ctrlKey&&e.shiftKey&&/^Digit[1-7]$/.test(e.code)){e.preventDefault();const view={Digit1:['grid','xl'],Digit2:['grid','lg'],Digit3:['grid','md'],Digit4:['grid','sm'],Digit5:['list'],Digit6:['list'],Digit7:['tiles']}[e.code];setView(...view);return;}
+  if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();openKeyboardContextMenu();return;}
   if(e.key==='F12'){e.preventDefault();showDebugLog();return;}
   // Arrow-key navigation + Enter to open (Windows Explorer behaviour)
   if(!e.altKey&&!e.ctrlKey){
@@ -2052,6 +2206,17 @@ document.addEventListener('keydown',e=>{
   // Type-ahead: typing letters jumps to the first matching file
   if(!e.ctrlKey&&!e.altKey&&!e.metaKey&&e.key&&e.key.length===1){ typeAhead(e.key); }
 });
+// Menu key / Mayús+F10: the item menu for the focused file, otherwise the folder menu.
+let ctxFromKeyboard=false;
+function openKeyboardContextMenu(){
+  ctxFromKeyboard=true;
+  const pane=focusedPane(),t=ct();if(!pane||!t)return;
+  const path=t.cursor&&t.sel.has(t.cursor)?t.cursor:selectedEntries(t)[0]?.path;
+  const tile=path&&visibleTile(pane,path);
+  const r=(tile||pane.el).getBoundingClientRect();
+  (tile||pane.el).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+Math.min(40,r.width/2),clientY:r.top+Math.min(30,r.height/2)}));
+  ctxFromKeyboard=false;
+}
 let taBuf='', taTmr=null;
 function typeAhead(ch){
   clearTimeout(taTmr); taBuf+=ch.toLowerCase(); taTmr=setTimeout(()=>{taBuf='';},900);

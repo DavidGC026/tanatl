@@ -1,0 +1,90 @@
+/* Windows 11 File Explorer layout: tabs in the title bar, address bar, command bar,
+   navigation pane and a status bar with the view toggle. Loaded after the base styles. */
+.vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dark{--tbg:#202020}
+
+/* Title bar with tabs: the active tab merges into the address bar below it. */
+.titlebar{height:42px;background:var(--tbg);border-bottom:none;padding:0 0 0 12px;gap:4px;align-items:stretch}
+.titlebar .tl{flex-shrink:0;align-items:center;padding-right:4px}
+.titlebar .tabbar{flex:1;min-width:0;height:auto;background:transparent;border-bottom:none;padding:0 2px;gap:0;align-items:flex-end;scrollbar-width:none}
+.titlebar .tabbar::-webkit-scrollbar{display:none}
+.titlebar .wb{align-self:flex-start}
+.tab{position:relative;height:34px;min-width:120px;max-width:240px;flex:0 1 220px;padding:0 6px 0 12px;border-radius:8px 8px 0 0;color:var(--t2);font-weight:400}
+.tab .tn{flex:1;max-width:none}
+.tab:hover{background:var(--hv)}
+.tab.a{background:var(--tb);color:var(--tx);font-weight:400}
+.tab:not(.a):not(:hover)+.tab:not(.a):not(:hover)::before{content:'';position:absolute;left:0;top:10px;bottom:10px;width:1px;background:var(--bd)}
+.tab .tc{opacity:0;flex-shrink:0}.tab.a .tc,.tab:hover .tc{opacity:.7}
+.tadd{margin:0 0 3px 4px;width:32px;height:28px}
+
+/* Address bar: navigation buttons, breadcrumb and search, all at the same height. */
+.abar{height:46px;border-bottom:1px solid var(--bd);padding:0 10px;gap:4px}
+.nb{width:34px;height:32px;border-radius:6px}
+.pb{height:32px;border-radius:6px;margin-left:6px;padding:0 10px}
+.sbox{width:min(280px,28vw);height:32px;border-radius:6px;margin-left:6px}
+.ps{color:var(--tx)}.ps.c{font-weight:400}.psep{margin:0 1px}
+
+/* Command bar */
+.toolbar{height:46px;padding:0 10px;gap:2px;scrollbar-width:thin}
+.tb{height:34px;padding:0 10px;border-radius:6px;gap:6px;font-size:13px}
+.tb.ico{width:38px;padding:0;justify-content:center}
+.tb .dvg-action{width:18px;height:18px}
+.tb .dvg-action:last-child:not(:first-child){width:12px;height:12px;margin-left:-1px;opacity:.75}
+.tb.a,.tb[aria-expanded="true"]{background:var(--h2)}
+.tb-new>.dvg-action:first-child{color:var(--ac)}
+.sp{height:24px;margin:0 6px}
+.dvg .toolbar{border-bottom-color:#a61b24}
+
+/* Navigation pane */
+.sidebar{width:236px;padding:8px 0}
+.sb-sep{height:1px;background:var(--bd);margin:8px 14px}
+.st{padding:6px 10px 4px 16px;font-size:11px;font-weight:600;color:var(--t3);text-transform:none;letter-spacing:0}
+.st button .dvg-action{width:14px;height:14px}
+.si{position:relative;height:32px;padding:0 10px;margin:1px 6px;border-radius:6px;font-size:13px;gap:10px}
+button.si{width:calc(100% - 12px);text-align:left;font:inherit}
+.si .sn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.si.a{background:var(--h2);color:var(--tx);font-weight:400}
+.si.a::before{content:'';position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:2px;background:var(--ac)}
+.si.sub{padding-left:30px}
+.si .ico-action{width:21px;display:inline-flex;justify-content:center;color:var(--ac)}
+.sb-row{display:flex;align-items:center;margin-right:6px}.sb-row .si{flex:1;margin-right:0;width:auto}
+.sb-add{width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--t3);flex-shrink:0}.sb-add:hover{background:var(--h2);color:var(--tx)}
+.sb-add .dvg-action{width:14px;height:14px}
+#sb-devices .st{padding-left:30px}
+#sb-devices .file-tools-device-empty{display:none}
+#sb-devices .file-tools-device{padding-left:24px}
+.sb-group .network-location{margin-left:20px}
+
+/* Status bar: counts on the left, tasks, settings and the view toggle on the right. */
+.statusbar{height:30px;gap:6px;padding:0 8px 0 14px}
+.statusbar #status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.statusbar #resmon{display:flex;gap:12px;margin-right:6px}
+.statusbar>button{height:24px;padding:0 8px;border-radius:4px;font-size:12px;color:var(--t2)}
+.statusbar>button:hover{background:var(--h2);color:var(--tx)}
+.statusbar .vt{border:none;gap:2px;margin-left:6px}
+.statusbar .vt button{width:28px;height:24px;border-radius:4px;background:transparent;color:var(--t2)}
+.statusbar .vt button:hover{background:var(--h2)}
+.statusbar .vt button.a{background:var(--h2);color:var(--ac)}
+.statusbar .vt .dvg-action{width:15px;height:15px}
+
+/* Menus (context and command bar): Windows 11 flyouts. */
+.ctx{min-width:250px;max-width:min(380px,calc(100vw - 8px));padding:4px;border-radius:8px;transform-origin:top left}
+.ci{height:30px;padding:0 10px;border-radius:4px;gap:10px;font-size:13px}
+.ci:focus-visible{outline:none;background:var(--hv);box-shadow:inset 0 0 0 1px var(--ac)}
+.ci .ck{width:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.ci .ck .dvg-action{width:16px;height:16px}
+.ci .cl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ci .hint{margin-left:auto;padding-left:24px;color:var(--t3);font-size:12px}
+.csp{margin:4px -4px}
+.cmh{padding:6px 10px 2px 36px;font-size:11px;font-weight:600;color:var(--t3)}
+.ctx-quick{display:flex;gap:2px;padding:0 0 4px;margin:0 0 4px;border-bottom:1px solid var(--bd)}
+.ctx-quick .ci{width:44px;height:36px;justify-content:center;padding:0}
+.ctx-quick .ci .dvg-action{width:18px;height:18px}
+
+/* Settings: the theme now lives here. */
+.settings-theme{display:flex!important;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.settings-theme select{height:30px;min-width:140px;font-size:13px}
+/* Entries added by other modules (Comprimir, Herramientas…) align with the labelled ones. */
+.ci:not(:has(>.ck,>.dvg-action)){padding-left:36px}
+.ctx-quick .ci{padding-left:0!important}
+.tb[aria-pressed="true"]{background:var(--abg);color:var(--ac)}
