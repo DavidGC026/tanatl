@@ -75,5 +75,48 @@ window.VirtualFolders = (() => {
       if (i >= 0) return section.start + Math.floor(i / layout.cols) * layout.height;
     }
   }
-  return { layout, visible, position };
+  function typeLabel(e) {
+    return e.isDirectory ? 'Carpeta' : e.isVideo ? 'Video' : e.ext ? e.ext.toUpperCase()+' · archivo' : 'Archivo';
+  }
+  // Recycle the visible rows only. The row owns the current entry and listeners
+  // always read that entry, never an interpolated path or a captured old index.
+  function detailRow() {
+    const row=document.createElement('div');
+    row.innerHTML='<div class="ln"><span class="fi"></span><span></span></div><span class="lm"></span><span class="lm"></span><span class="lm"></span>';
+    row.onclick=event=>{event.stopPropagation();sel(event,row.entry.path);};
+    row.ondblclick=()=>openItem(row.entry.path,!!row.entry.isDirectory);
+    row.oncontextmenu=event=>{
+      const e=row.entry;
+      showCtx(event,e.path,!!e.isDirectory,!!e.isImage,!!e.isVideo);
+    };
+    row.onauxclick=event=>{
+      if(event.button===1 && row.entry.isDirectory){event.preventDefault();addTab(row.entry.path);}
+    };
+    row.ondragover=event=>{if(row.entry.isDirectory)dov(event);};
+    row.ondragleave=event=>{if(row.entry.isDirectory)dlv(event);};
+    row.ondrop=event=>{if(row.entry.isDirectory)drp(event,row.entry.path);};
+    return row;
+  }
+  function details(container, section, height, selection) {
+    const rows=container.children;
+    container.style.marginTop=section.row*height+'px';
+    while(rows.length>section.items.length)container.lastElementChild.remove();
+    section.items.forEach((e,i)=>{
+      const row=rows[i] || container.appendChild(detailRow());
+      row.entry=e;
+      row.className='li'+(selection.has(e.path)?' sel':'')+(e.name.startsWith('.')?' hid':'');
+      row.dataset.path=e.path;
+      row.dataset.name=e.name;
+      row.dataset.isdir=e.isDirectory?'1':'0';
+      if(e.searchLoc)row.title=e.searchLoc+' › '+e.name;
+      else row.removeAttribute('title');
+      const cells=row.children, name=cells[0].children, icon=DvgIcons.file(e);
+      if(row.icon!==icon){name[0].innerHTML=icon;row.icon=icon;}
+      name[1].textContent=e.name;
+      cells[1].textContent=e.isDirectory?'':fmt(e.size);
+      cells[2].textContent=typeLabel(e);
+      cells[3].textContent=e.searchLoc||e.modified||'';
+    });
+  }
+  return { layout, visible, position, details, typeLabel };
 })();

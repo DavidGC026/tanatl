@@ -1117,6 +1117,16 @@ function buildContent(pane,scrollOnly=false){
   const windowKey=visible?.map(s=>s.top+'/'+s.row+'/'+s.items.length).join(',');
   if(scrollOnly && pane.windowKey===windowKey)return;
   pane.windowKey=windowKey;
+  const recycle=layout && t.vm==='list' && layout.sections.length===1 && visible.length===1 &&
+    !visible[0].items.some(e=>perf.thumbnails&&(e.isImage||e.isVideo));
+  if(scrollOnly && recycle && !pressedTile && !dragState && !t._restoreScroll){
+    const container=el.querySelector('.folder-section > .detail-rows');
+    if(container){
+      VirtualFolders.details(container,visible[0],layout.height,t.sel);
+      revealRequestedItem(pane);
+      return;
+    }
+  }
   if(layout)groups=null;
   else if(t.groupBy==='type'){groups={};for(const e of t.filtered){const c=fileCategory(e);if(!groups[c])groups[c]=[];groups[c].push(e)}}
   else if(t.groupBy==='date'){groups={};for(const e of t.filtered){const d=e.modified||'Desconocida';if(!groups[d])groups[d]=[];groups[d].push(e)}}
@@ -1139,6 +1149,7 @@ function buildContent(pane,scrollOnly=false){
       const ar=col=>t.sortBy===col?(t.sortAsc?'▲':'▼'):'';
       html+=`<div class="lh"><span class="${t.sortBy==='name'?'sorted':''}" onclick="setSortCol('name')">Nombre ${ar('name')}</span><span class="${t.sortBy==='size'?'sorted':''}" onclick="setSortCol('size')">Tamaño ${ar('size')}</span><span class="${t.sortBy==='type'?'sorted':''}" onclick="setSortCol('type')">Tipo ${ar('type')}</span><span class="${t.sortBy==='modified'?'sorted':''}" onclick="setSortCol('modified')">Modificado ${ar('modified')}</span></div>`;
     }
+    if(recycle){html+='<div class="detail-rows"></div></div>';continue;}
     if(layout)html+='<div style="margin-top:'+section.row*layout.height+'px">';
     const isGrid=t.vm==='grid',isTile=t.vm==='tiles';
     if(isGrid)html+='<div class="gv">';
@@ -1170,7 +1181,7 @@ function buildContent(pane,scrollOnly=false){
       } else if(isTile){
         html+=`<div class="ti ${sel}" ${data} ${click} ${dropAttr}><div class="th">${imgTag}</div><div class="tinfo"><div class="tname">${escAttr(e.name)}</div><div class="tmeta">${e.isDirectory?'Carpeta':fmt(e.size)}</div><div class="tdate">${escAttr(e.modified)}</div></div></div>`;
       } else {
-        const tp=e.isDirectory?'Carpeta':e.isVideo?'Video':e.ext?(e.ext.toUpperCase()+' · archivo'):'Archivo';
+        const tp=VirtualFolders.typeLabel(e);
         html+=`<div class="li ${sel}" ${data} ${click} ${dropAttr}><div class="ln">${imgTag}<span>${escAttr(e.name)}</span></div><span class="lm">${e.isDirectory?'':fmt(e.size)}</span><span class="lm">${escAttr(tp)}</span><span class="lm">${escAttr(isResult?e.searchLoc:e.modified)}</span></div>`;
       }
     }
@@ -1181,6 +1192,7 @@ function buildContent(pane,scrollOnly=false){
   if(layout)html+='</div>';
   const prevScroll=el.scrollTop;
   el.innerHTML=html;
+  if(recycle)VirtualFolders.details(el.querySelector('.detail-rows'),visible[0],layout.height,t.sel);
   // Build this pane's direct element reference map (no CSS selector ever used for thumb assignment)
   pane.imgMap=new Map();
   el.querySelectorAll('img[data-fpath]').forEach(imgEl=>{
@@ -1206,7 +1218,9 @@ function dbg(obj){debugLines.push({...obj,ts:Date.now()});if(debugLines.length>5
 function observeThumbs(pane){
   if(pane.io) pane.io.disconnect();
   pane.pending.clear(); clearTimeout(pane.flushTmr);
-  pane.io=new IntersectionObserver(entries=>{
+  if(!pane.imgMap.size){pane.io=null;return;}
+  pane.io=new IntersectionObserver((entries,observer)=>{
+    if(observer!==pane.io)return;
     for(const en of entries){
       const img=en.target, fp=img.getAttribute('data-fpath');
       img.dataset.near=en.isIntersecting?'1':'0';

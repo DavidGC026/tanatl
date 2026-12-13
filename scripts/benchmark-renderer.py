@@ -36,18 +36,27 @@ def measure(browser, project):
           const totalMs=performance.now()-start;
           if(t.filtered.length!==items.length||new Set(t.filtered.map(e=>e.path)).size!==items.length)
             throw Error('Incomplete fixture');
-          const scroll=[];
+          const scroll=[],recycled=[];
           for(let i=1;i<=30;i++){
+            const old=p.el.querySelector('.li');
             p.el.scrollTop=p.el.scrollHeight*i/31;
             const before=performance.now();
             buildContent(p,true);
             void p.el.offsetHeight;
             scroll.push(performance.now()-before);
+            const rows=[...p.el.querySelectorAll('.li')];
+            const section=VirtualFolders.visible(p.layout,p.el.scrollTop,p.el.clientHeight)[0];
+            if(rows.length!==section.items.length || rows.some((row,j)=>row.dataset.path!==section.items[j].path ||
+              row.querySelector('.ln').textContent!==section.items[j].name))throw Error('Stale visible row');
+            recycled.push(old===rows[0]);
           }
           scroll.sort((a,b)=>a-b);
           const rows=p.el.querySelectorAll('.li').length;
           if(!rows)throw Error('No visible rows');
-          window.result={requests,bytes,firstMs,totalMs,scrollMedianMs:scroll[15],rows,
+          const current=p.el.querySelector('.li');
+          current.click();
+          if(!t.sel.has(current.dataset.path))throw Error('Stale selection');
+          window.result={requests,bytes,firstMs,totalMs,scrollMedianMs:scroll[15],recycled:recycled.filter(Boolean).length,rows,
             dom:document.querySelectorAll('*').length,images:p.imgMap.size};
         }""")
     result = page.evaluate('window.result')
