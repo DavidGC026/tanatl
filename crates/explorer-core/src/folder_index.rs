@@ -210,8 +210,12 @@ struct Statistics {
 
 fn signature(meta: &Metadata) -> String {
     format!(
-        "{}:{}:{}:{}:{}:{}",
+        // Multiple directory changes can share one timestamp on coarse clocks.
+        // Include the available structural metadata in the incremental key.
+        "{}:{}:{}:{}:{}:{}:{}:{}",
         meta.dev(),
+        meta.size(),
+        meta.nlink(),
         meta.ino(),
         meta.mtime(),
         meta.mtime_nsec(),

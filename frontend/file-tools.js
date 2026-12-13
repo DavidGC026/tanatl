@@ -30,6 +30,7 @@
     async function refresh(){
       const r=checked(await api.trashList());if(!d.isConnected)return;items=r.items;chosen.clear();list.replaceChildren();
       status.textContent=items.length?`${items.length} elementos · Se restauran a su ubicación original.`:'La papelera está vacía.';restore.disabled=true;empty.disabled=!items.length;
+      if(r.unavailable)status.textContent=items.length+' disponibles · No se pudieron verificar '+r.unavailable+' entradas. Se conservarán.';
       for(const item of items){const row=el('label',undefined,'file-tools-trash-row'),check=el('input'),text=el('span');check.type='checkbox';check.onchange=()=>{check.checked?chosen.add(item.id):chosen.delete(item.id);restore.disabled=!chosen.size;};text.append(el('strong',item.name),el('small',item.original));if(item.deleted>0)text.append(el('small',new Date(item.deleted*1000).toLocaleString()));row.append(check,text);list.append(row);}
     }
     async function apply(method){

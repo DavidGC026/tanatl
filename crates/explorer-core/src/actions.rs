@@ -163,11 +163,15 @@ pub(crate) fn trash_call(method: &str, args: &[Value]) -> Result<Value, String> 
     items.sort_by_key(|i| std::cmp::Reverse(i.time_deleted));
     if method == "trashList" {
         let mut rows = Vec::new();
+        let mut unavailable = 0;
         for item in items {
-            let id = trash_id(Path::new(&item.id))?;
+            let Ok(id) = trash_id(Path::new(&item.id)) else {
+                unavailable += 1;
+                continue;
+            };
             rows.push(json!({"id":id,"name":item.name.to_string_lossy(),"original":item.original_path(),"deleted":item.time_deleted}));
         }
-        return Ok(json!({"ok":1,"items":rows}));
+        return Ok(json!({"ok":1,"items":rows,"unavailable":unavailable}));
     }
     let options = args.first().ok_or("Falta la selección de la papelera")?;
     if options["confirmed"] != true {
@@ -181,7 +185,10 @@ pub(crate) fn trash_call(method: &str, args: &[Value]) -> Result<Value, String> 
     let requested = ids.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
     let mut selected = Vec::new();
     for item in items {
-        let id = trash_id(Path::new(&item.id))?;
+        // Missing selected entries still fail the complete snapshot check below.
+        let Ok(id) = trash_id(Path::new(&item.id)) else {
+            continue;
+        };
         if requested.contains(id.as_str()) {
             selected.push((id, item));
         }
