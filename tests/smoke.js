@@ -414,6 +414,7 @@
       check('The Tanatl viewer decodes real video',video.videoWidth===96&&video.duration>=2.9);
       video.muted=true;
       video.currentTime=1.5;
+      await waitFor(()=>!video.seeking&&video.currentTime>=1.4,'video seek completion');
       await video.play();
       await waitFor(()=>video.currentTime>1.6,'playback after seeking');
       QuickPreview.closeLarge();
@@ -868,6 +869,8 @@
           document.getElementById('netBrowse').click();await waitIdle();
           if(document.getElementById('netStatus'))throw Error('SSH con llave de prueba: '+document.getElementById('netStatus').textContent);
           const server=(await api.netServers()).servers.find(p=>p.type==='sshfs');
+          // The dialog closes before mounted() finishes loading the remote directory.
+          await waitFor(()=>ct().entries.some(e=>e.name==='etc'),'SSH root directory listing');
           check('The selected SSH key opens the real server root without a password',server?.identity==='tanatl_fixture'&&ct().entries.some(e=>e.name==='etc'));
           const sshPin={share:'/',parts:['home',loc.user,'folder with spaces']};
           check('SSHFS also accepts a logical favourite below its root',(await api.netPinSet(server.id,sshPin,true)).ok===1);
@@ -890,16 +893,23 @@
     }
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');
-    const first = tabs.length; addTab(root + '/created'); await sleep(350);
+    const first = tabs.length; addTab(root + '/created');
+    await waitFor(()=>ct().path===root+'/created'&&ct().entries.some(e=>e.path===root+'/created/renamed.txt'),
+      'created tab directory listing');
     check('Tabs navigate', tabs.length === first + 1 && ct().path === root + '/created');
     ct().sel=new Set([root+'/created/renamed.txt']);
-    const deletion=deleteSel(); await sleep(100);
+    const deletion=deleteSel();
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'trash confirmation');
     document.querySelector('#ui-dialog .ui-dialog-accept').click(); await deletion;
     check('Confirmed trash updates the real directory', !(await api.readdir(root+'/created')).entries.some(e=>e.name==='renamed.txt'));
     await api.smartCopy(root+'/hello.txt',root+'/created');await loadDir();ct().sel=new Set([root+'/created/hello.txt']);
-    const cancelled=permDeleteSel();await sleep(100);document.querySelector('#ui-dialog .ui-dialog-cancel').click();await cancelled;
+    const cancelled=permDeleteSel();
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-cancel'),'permanent deletion dialog');
+    document.querySelector('#ui-dialog .ui-dialog-cancel').click();await cancelled;
     check('Cancel permanent deletion preserves real fixture',(await api.stat(root+'/created/hello.txt')).ok===1);
-    const permanent=permDeleteSel();await sleep(100);document.querySelector('#ui-dialog .ui-dialog-accept').click();await permanent;
+    const permanent=permDeleteSel();
+    await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'permanent deletion dialog');
+    document.querySelector('#ui-dialog .ui-dialog-accept').click();await permanent;
     check('Confirmed permanent deletion removes only selected fixture',(await api.stat(root+'/created/hello.txt')).ok===0&&(await api.stat(root+'/hello.txt')).ok===1);
     // New file tools use only this smoke fixture, including trash selection.
     await api.mkdir(root+'/tools');
