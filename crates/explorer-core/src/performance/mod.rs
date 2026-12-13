@@ -121,6 +121,8 @@ struct State {
     custom: Budget,
     hw: Hardware,
     mounts: Mounts,
+    #[cfg(feature = "test-resources")]
+    fixture: Option<Hardware>,
     sampled: Option<Instant>,
     recovering: Option<Instant>,
     constrained: bool,
@@ -246,6 +248,8 @@ impl Default for Resources {
                 custom: Budget::preset("balanced"),
                 hw: Hardware::default(),
                 mounts: Mounts::default(),
+                #[cfg(feature = "test-resources")]
+                fixture: None,
                 sampled: None,
                 recovering: None,
                 constrained: false,
@@ -305,6 +309,18 @@ impl Resources {
         s.custom = Budget::custom(&settings["performanceCustom"]);
         self.wake.notify_all();
     }
+    /// Deterministic hardware sample for native integration tests only.
+    #[cfg(feature = "test-resources")]
+    pub fn fixture_memory(&self, available_mib: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.fixture = Some(Hardware {
+            logical: 2,
+            available_mib: Some(available_mib),
+            ..Default::default()
+        });
+        state.sampled = None;
+    }
+
     fn refresh(&self) {
         let now = Instant::now();
         {
@@ -316,6 +332,15 @@ impl Resources {
             }
             s.sampled = Some(now);
         }
+        #[cfg(feature = "test-resources")]
+        let hw = self
+            .state
+            .lock()
+            .unwrap()
+            .fixture
+            .clone()
+            .unwrap_or_else(linux::sample);
+        #[cfg(not(feature = "test-resources"))]
         let hw = linux::sample();
         let mounts = Mounts::read();
         let mut s = self.state.lock().unwrap();

@@ -55,6 +55,16 @@ impl Registry {
     pub(crate) fn reload(&self, core: Arc<ExplorerCore>) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
         let rules = Arc::new(subscriptions(&core)?);
+        // An unrelated manual rule edit must not discard pending events or
+        // unregister unchanged watches. Revisions include authorization changes.
+        if slot.as_ref().is_some_and(|a| {
+            a.subscriptions
+                .iter()
+                .map(|r| (r.id, r.revision))
+                .eq(rules.iter().map(|r| (r.id, r.revision)))
+        }) {
+            return Ok(());
+        }
         let saved = slot
             .as_ref()
             .map(|active| {
@@ -198,6 +208,15 @@ mod tests {
     use serde_json::json;
     use std::fs;
     #[test]
+    fn memory_pressure_defers_background_work() {
+        let resources = explorer_core::performance::Resources::default();
+        resources.fixture_memory(768);
+        assert_eq!(resources.describe(Path::new("/"))["limited"], true);
+        resources.fixture_memory(2048);
+        assert_eq!(resources.describe(Path::new("/"))["limited"], true);
+    }
+
+    #[test]
     fn native_change_open_and_schedule_copy_once_and_stop_on_disable() {
         let temp = std::env::temp_dir().join(format!(
             "tanatl-triggers-{}",
@@ -208,6 +227,9 @@ mod tests {
             ExplorerCore::with_dirs(temp.join("home"), temp.join("cfg"), temp.join("cache"))
                 .unwrap(),
         );
+        // The test exercises real notify, timers and transfers. Avoid tying
+        // their deadline to the host's 45 s pressure recovery period.
+        core.resources.fixture_memory(2048);
         let scheduler = Registry::default();
         for mode in ["change", "open", "scheduled"] {
             let source = temp.join(format!("in-{mode}"));
@@ -228,6 +250,14 @@ mod tests {
             core.call("automationMode", json!([opts, id, 1])).unwrap();
             scheduler.reload(core.clone()).unwrap();
             fs::write(source.join("uno"), mode.as_bytes()).unwrap();
+            if mode == "change" {
+                let before = scheduler.0.lock().unwrap().as_ref().unwrap().wake.clone();
+                scheduler.reload(core.clone()).unwrap();
+                assert!(Arc::ptr_eq(
+                    &before,
+                    &scheduler.0.lock().unwrap().as_ref().unwrap().wake
+                ));
+            }
             if mode == "open" {
                 scheduler.opened(&source);
                 scheduler.opened(&source);
@@ -268,6 +298,16 @@ mod tests {
                 thread::sleep(Duration::from_millis(50));
             }
             assert_eq!(fs::read(dest.join("uno")).unwrap(), mode.as_bytes());
+            let runs = core.call("automationList", json!([])).unwrap();
+            assert_eq!(
+                runs["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|run| run["ruleId"] == id)
+                    .count(),
+                1
+            );
             core.call("automationMode", json!([{"mode":"manual"},id,2]))
                 .unwrap();
             scheduler.reload(core.clone()).unwrap();

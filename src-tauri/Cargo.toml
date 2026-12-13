@@ -34,3 +34,6 @@ debug = 0
 strip = true
 lto = "thin"
 codegen-units = 1
+
+[dev-dependencies]
+explorer-core = { path = "../crates/explorer-core", features = ["test-resources"] }
