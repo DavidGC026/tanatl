@@ -98,7 +98,8 @@ jobs:
           npm run build:debug
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" python3 -B scripts/smoke-network.py
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" npm run test:smoke
-          npm run build
+          python3 -B packaging/production.py build
+          python3 -B packaging/test-production.py
           if grep -aFq 'Explorer initialization finishes with the effective native profile' src-tauri/target/release/tanatl; then
             echo 'El binario contiene el arnés de pruebas' >&2
             exit 1
