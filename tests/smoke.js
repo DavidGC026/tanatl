@@ -846,6 +846,10 @@
       await mountNet(savedIndex);document.getElementById('nPass').value=loc.pass;
       document.getElementById('netBrowse').click();await waitIdle();
       document.querySelector(`[data-net-share="${_enumShares.indexOf('folder with spaces')}"]`).click();await waitIdle();
+      await waitFor(()=>{
+        const status=NetworkManagement.statusFor(netLoc.locations[savedIndex]);
+        return status.state==='connected'&&ct().path===status.path&&ct().entries.some(e=>e.name==='nested.txt');
+      },'SSHFS sidebar reconnect and remote listing');
       check('Sidebar reconnect reuses the trusted SSH identity',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&(await api.readdir(ct().path)).entries.some(entry=>entry.name==='nested.txt'));
 
       if(netFixture.freshSshAccount){
