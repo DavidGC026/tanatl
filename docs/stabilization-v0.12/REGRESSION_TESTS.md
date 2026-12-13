@@ -1,5 +1,25 @@
 # Matriz de regresión
 
+## Segunda fase desde e713ce1
+
+| Ejecución | Resultado |
+| --- | --- |
+| `npm test` | Pasaron los verificadores del frontend y 247 pruebas del núcleo. Se omitieron 12 integraciones por defecto. |
+| `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 11 aprobadas y una de presión omitida por defecto. |
+| `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings` | Aprobados en ambos crates. |
+| 9 de los 12 casos especiales del núcleo | Aprobados en ejecuciones separadas en invitados desechables. Quedan descubrimiento SMB de red local y dos autorizaciones OAuth de Google. |
+| Caso especial de Tauri | Dos reglas aplazadas durante presión real y completadas al liberarla en 95,20 s. Ver [la causa y las condiciones](ROOT_CAUSE_ANALYSIS.md). |
+| Compilaciones debug y release | Aprobadas en x86-64. Ver [distribución](RELEASE_CHECKLIST.md). |
+| Interfaz nativa | [Ejecuciones de WebKitGTK y FFmpeg](NATIVE_SMOKE_REPORT.md). |
+
+### Cómo repetir las integraciones
+
+Usar una máquina desechable, usuario de pruebas, secretos sintéticos y un bus D-Bus aislado. Enumerar las pruebas especiales con `cargo test --locked --manifest-path crates/explorer-core/Cargo.toml -- --ignored --list` y pasar un solo filtro antes de `-- --ignored --nocapture`. Los prerrequisitos de red se describen en [la matriz de conexiones](NETWORK_CONNECTIONS_FIX.md) y [la prueba de recuperación](NETWORK_CRASH_RECOVERY.md). Se ejecutaron SMB, SSHFS, el caso parametrizado GVfs y los dos casos de recuperación. Los cuatro casos restantes fueron el cambio de montaje bind en espacio de nombres privado, Poppler, embeddings simulados en loopback y bisync sobre el servidor WebDAV local de rclone. La autorización y la denegación OAuth quedaron fuera de estos ensayos.
+
+Para repetir `concurrent_rules_resume_once_after_pressure` seleccionar el manifiesto de Tauri y una VM de 1.536 MiB. Reservar 600 MiB en tmpfs y ocupar una CPU. Indicar con `TANATL_QA_PRESSURE_SIGNAL` una ruta temporal inicialmente inexistente. Liberar ambas cargas al aparecer la señal. La prueba usa recursos del kernel. El ensayo de 768 MiB comprobó la espera y desactivación sin liberación de carga. Las pruebas deterministas también cubren cambios de reglas y temporizadores en `src-tauri/src/automation_watch.rs`.
+
+## Histórico de fase 1 hasta e713ce1
+
 Fecha de la sesión, 13 de diciembre de 2026. Debian 13 x86-64, Node 24, Cargo 1.100.1 y WebKitGTK 2.52.6. El anfitrión usa overlay y carece de parte de procfs. Se compilaron binarios en el anfitrión y se ejecutaron los tests Rust con un runner User-Mode Linux de 2 GiB y tmpfs, sin acceso al NAS. En esta máquina se seleccionó con `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=/workspace/runner.sh`. Es un auxiliar de este entorno, no una dependencia del proyecto.
 
 | Comprobación | Base 269df56 | Rama |

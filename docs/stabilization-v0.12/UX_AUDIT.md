@@ -1,5 +1,11 @@
 # Experiencia de usuario
 
+## Segunda fase
+
+La ejecución normal de WebKitGTK bajo Xvfb completó 209 comprobaciones, incluidas las posteriores al sondeo. Ver [informe nativo](NATIVE_SMOKE_REPORT.md). Se conservaron los temas y la disposición. La reutilización de filas en Detalles exige actualizar rutas, selección e interacción al desplazarse. El banco de Chromium comprueba la coincidencia de todas las filas con el intervalo virtual y la selección mediante clic. El ensayo nativo de 100.000 entradas verifica también las rutas. Los estados de espera de automatización y de error de vídeo se comunican en las vistas existentes.
+
+## Observaciones de la fase anterior
+
 Se preservaron la barra de pestañas, la disposición de comandos, la barra de estado y los tres temas existentes. Los cambios se concentran en `frontend/network-view.js`, `frontend/connections.js`, `frontend/explorer.html` y `frontend/file-tools.js`.
 
 - La acción lateral de eliminar un equipo tiene nombre accesible específico y título. También se encuentra en el menú de contexto y detalles. Se confirma con el diálogo nativo de la interfaz HTML. El mensaje distingue la eliminación del perfil del desmontaje. Los avisos de llavero se presentan después del guardado.

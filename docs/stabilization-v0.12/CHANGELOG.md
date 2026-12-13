@@ -1,5 +1,14 @@
 # Cambios en preparación para 0.12
 
+## Segunda fase, sin cambio de versión
+
+- La eliminación de equipos usa una intención persistente y una generación para descartar respuestas anteriores. Se corrigió la correspondencia de montajes NFS en GVfs.
+- El sondeo de vídeo tiene presupuesto y estado terminal. Las reglas aplazadas por recursos muestran su motivo y vuelven a intentarlo.
+- La extracción integrada se controla desde un proceso padre y aplica los límites al contenido real. La vista Detalles reutiliza las filas visibles.
+- Se añadieron mediciones nativas y recetas locales de empaquetado. Las pruebas y limitaciones figuran en [la evaluación de RC1](RC1_VALIDATION.md).
+
+## Primera fase
+
 Cambios locales desde 269df56. La versión publicada permanece en 0.11.0.
 
 - Red distingue eliminar, desconectar, olvidar contraseña, quitar un reciente y desanclar. Se separan perfiles de montajes y se sincronizan las ventanas. Se avisa si el llavero no confirma la limpieza. Véase [Red](NETWORK_CONNECTIONS_FIX.md).
