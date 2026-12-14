@@ -53,7 +53,39 @@ pub fn archive_worker() {
     std::process::exit(0)
 }
 
-const FAILED: &str = "No se pudo ejecutar la extracción aislada. Comprueba bubblewrap, los espacios de nombres y el acceso al destino.";
+const BWRAP: &str = "/usr/bin/bwrap";
+const MISSING: &str = "Falta bubblewrap en /usr/bin/bwrap. Instálalo para extraer con aislamiento.";
+const FLAGS: &str = "Esta instalación de bubblewrap necesita --bind-fd, --ro-bind-fd y --disable-userns. Instala un paquete con esas capacidades.";
+const NAMESPACES: &str = "El sistema bloquea los espacios de nombres de bubblewrap. Consulta la política de aislamiento de la distribución.";
+const FAILED: &str = "Error interno de extracción aislada. No se publicó el contenido.";
+
+fn diagnose(help: Option<&[u8]>, stderr: &[u8]) -> &'static str {
+    if let Some(help) = help {
+        let options = String::from_utf8_lossy(help);
+        if ["--bind-fd", "--ro-bind-fd", "--disable-userns"]
+            .iter()
+            .any(|flag| !options.split_ascii_whitespace().any(|word| word == *flag))
+        {
+            return FLAGS;
+        }
+    }
+    let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if [
+        "namespace",
+        "unshare",
+        "uid_map",
+        "gid_map",
+        "newuidmap",
+        "newgidmap",
+    ]
+    .iter()
+    .any(|hint| message.contains(hint))
+    {
+        return NAMESPACES;
+    }
+    FAILED
+}
+
 fn sandbox(root: &File) -> io::Result<Command> {
     use rustix::io::{fcntl_setfd, FdFlags};
     use std::os::unix::process::CommandExt;
@@ -61,7 +93,7 @@ fn sandbox(root: &File) -> io::Result<Command> {
     // allow a concurrent rename to redirect the only writable mount.
     let output = root.try_clone()?;
     let exe = File::open("/proc/self/exe")?;
-    let mut cmd = Command::new("/usr/bin/bwrap");
+    let mut cmd = Command::new(BWRAP);
     cmd.env_clear().current_dir("/").args([
         "--unshare-all",
         "--unshare-user",
@@ -104,6 +136,9 @@ fn sandbox(root: &File) -> io::Result<Command> {
 }
 
 pub(super) fn launch(source: File, root: &File, budget: &mut Budget) -> io::Result<()> {
+    if matches!(std::fs::metadata(BWRAP), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return Err(io::Error::other(MISSING));
+    }
     let mut cmd = sandbox(root)?;
     cmd.arg(FLAG)
         .arg(budget.entries.to_string())
@@ -126,10 +161,27 @@ pub(super) fn launch(source: File, root: &File, budget: &mut Budget) -> io::Resu
     .map_err(|e| io::Error::other(format!("{FAILED} {e}")))?;
     budget.check()?;
     if !output.status.success() {
-        return Err(io::Error::other(FAILED));
+        // The extraction itself exercises both descriptor mounts. Only inspect
+        // the installed options on failure, including on backported packages.
+        let help = crate::local_command::run(
+            Command::new(BWRAP).env_clear().arg("--help"),
+            budget
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(2)),
+            65536,
+            budget.cancel,
+        )
+        .ok()
+        .filter(|r| r.status.success());
+        budget.check()?;
+        return Err(io::Error::other(diagnose(
+            help.as_ref().map(|r| r.stdout.as_slice()),
+            &output.stderr,
+        )));
     }
     let (entries, nodes, bytes, error): (usize, usize, u64, Option<String>) =
-        serde_json::from_slice(&output.stdout)?;
+        serde_json::from_slice(&output.stdout).map_err(|_| io::Error::other(FAILED))?;
     if entries > limits.0 || nodes > limits.1 || bytes > limits.2 {
         return Err(io::Error::other("Límites de extracción inválidos"));
     }
@@ -149,6 +201,21 @@ mod tests {
         fs,
         net::{TcpListener, TcpStream},
     };
+    #[test]
+    fn diagnose_capabilities_instead_of_version() {
+        let backport = Some(b"0.9.0 --bind-fd FD --ro-bind-fd FD --disable-userns".as_slice());
+        assert_eq!(
+            diagnose(
+                backport,
+                b"bwrap: Creating new namespace failed: Operation not permitted"
+            ),
+            NAMESPACES
+        );
+        assert_eq!(diagnose(Some(b"--ro-bind-fd --disable-userns"), b""), FLAGS);
+        assert_eq!(diagnose(Some(b"--bind-fd --disable-userns"), b""), FLAGS);
+        assert_eq!(diagnose(backport, b"worker exited"), FAILED);
+    }
+
     #[test]
     #[ignore = "requiere bubblewrap y espacios de nombres de Linux"]
     fn sandbox_denies_home_writes_and_host_network() {
