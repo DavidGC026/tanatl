@@ -325,33 +325,32 @@ fn extract_one(file: &Path, budget: &mut extract::Budget) -> Result<PathBuf, Str
     let directory = fs::File::open(parent).map_err(|e| e.to_string())?;
     let base = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
     let mut stage = staging::Stage::new(&base).map_err(|e| e.to_string())?;
-    let payload = &stage.payload;
-    extract::unpack(file, &stage.root, budget).map_err(|e| e.to_string())?;
-    stage.root.sync_all().map_err(|e| e.to_string())?;
+    let single = extract::unpack(file, &stage.root, budget).map_err(|e| e.to_string())?;
     if !stage.intact() {
         return Err("El temporal cambió durante la extracción".into());
     }
-    let entries = fs::read_dir(payload)
-        .and_then(|list| list.take(2).collect::<Result<Vec<_>, _>>())
-        .map_err(|e| e.to_string())?;
-    budget.check().map_err(|e| e.to_string())?;
-    let result = match entries.as_slice() {
-        [] => return Err("El archivo está vacío".into()),
-        [only] if only.file_type().map_err(|e| e.to_string())?.is_symlink() => {
-            return Err("Cambió el contenido del temporal".into())
-        }
-        [only] => place(
-            &only.path(),
-            &base,
-            &only.file_name(),
-            only.file_type().map_err(|e| e.to_string())?.is_dir(),
-        )?,
-        _ => {
-            budget.group_mode(&stage.root).map_err(|e| e.to_string())?;
-            budget.check().map_err(|e| e.to_string())?;
-            place(payload, &base, &archive_stem(name), true)?
-        }
+    let (source, target_name, expected) = if let Some(only) = single {
+        stage.root.sync_all().map_err(|e| e.to_string())?;
+        let root = PathBuf::from(format!("/proc/self/fd/{}", stage.root.as_raw_fd()));
+        (root.join(&only.name), only.name, only.metadata)
+    } else {
+        budget.group_mode(&stage.root).map_err(|e| e.to_string())?;
+        (
+            stage.payload.clone(),
+            archive_stem(name),
+            stage.root.metadata().map_err(|e| e.to_string())?,
+        )
     };
+    let result = place(&source, &base, &target_name, expected.is_dir(), || {
+        budget.check().map_err(|e| e.to_string())?;
+        if !stage.intact()
+            || !fs::symlink_metadata(&source)
+                .is_ok_and(|current| extract::verify::unchanged(&expected, &current))
+        {
+            return Err("El temporal cambió durante la extracción".to_string());
+        }
+        Ok(())
+    })?;
     stage.published = true;
     let target = parent.join(result.file_name().ok_or("Destino inválido")?);
     directory.sync_all().map_err(|e| {
@@ -381,13 +380,20 @@ fn archive_stem(name: &OsStr) -> OsString {
     OsStr::from_bytes(&bytes[..bytes.len() - suffix]).to_os_string()
 }
 
-fn place(source: &Path, parent: &Path, name: &OsStr, is_dir: bool) -> Result<PathBuf, String> {
+fn place(
+    source: &Path,
+    parent: &Path,
+    name: &OsStr,
+    is_dir: bool,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<PathBuf, String> {
     for n in 1..1000 {
         let target = if n == 1 {
             parent.join(name)
         } else {
             parent.join(duplicate_name(name, is_dir, n))
         };
+        check()?;
         match rustix::fs::renameat_with(
             rustix::fs::CWD,
             source,

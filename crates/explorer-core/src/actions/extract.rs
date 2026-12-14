@@ -175,16 +175,29 @@ fn output(
     Ok(None)
 }
 
-pub(super) fn unpack(path: &Path, root: &File, budget: &mut Budget) -> io::Result<()> {
+pub(super) mod verify;
+pub(super) fn unpack(
+    path: &Path,
+    root: &File,
+    budget: &mut Budget,
+) -> io::Result<Option<verify::Single>> {
     budget.check()?;
     let source = File::options()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
         .open(path)?;
+    let before = (budget.nodes, budget.entries, budget.bytes);
     if !cfg!(test) || ISOLATE.load(Ordering::Acquire) {
-        return worker::launch(source, root, budget);
+        worker::launch(source, root, budget)?;
+    } else {
+        stream(source, root, budget)?;
     }
-    stream(source, root, budget)
+    verify::Charge {
+        nodes: before.0 - budget.nodes,
+        entries: before.1 - budget.entries,
+        bytes: before.2 - budget.bytes,
+    }
+    .verify(root, budget)
 }
 static ISOLATE: AtomicBool = AtomicBool::new(false);
 mod worker;
