@@ -28,19 +28,25 @@ pub(crate) struct Guard {
 }
 
 fn record(core: &ExplorerCore) -> Result<Record, String> {
+    let blocked = |reason: &str| {
+        format!(
+        "Red y Conexiones bloqueadas para proteger tus perfiles. network-removal.json {reason}. Cierra Tanatl y respalda la configuración completa. No borres el diario. Consulta NETWORK_CRASH_RECOVERY.md."
+    )
+    };
     let value = storage::load(
         &core.config_dir,
         FILE,
         json!({"version":1,"epoch":0,"pending":null}),
-    ).map_err(|_|"No se pudo leer network-removal.json. Conserva la configuración y restaura una copia coherente del registro de red con Tanatl cerrado.")?;
-    let r: Record = serde_json::from_value(value)
-        .map_err(|_| "Diario de red dañado. Se conservaron los registros.")?;
+    )
+    .map_err(|_| blocked("no se puede leer"))?;
+    let r: Record =
+        serde_json::from_value(value).map_err(|_| blocked("tiene un formato incorrecto"))?;
     if r.version != 1
         || r.pending.as_ref().is_some_and(|p| {
             r.epoch == 0 || p.id.len() != 64 || !p.id.bytes().all(|b| b.is_ascii_hexdigit())
         })
     {
-        return Err("Diario de red incompatible. Revisa la configuración.".into());
+        return Err(blocked("contiene una versión o una intención incompatible"));
     }
     Ok(r)
 }
@@ -338,6 +344,35 @@ mod tests {
         assert!(core.call("netServers", json!([])).is_err());
         assert!(core.call("netServerRemove", json!([s.id])).is_err());
         assert_eq!(read(&core).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn invalid_journal_blocks_both_managers_without_changing_any_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = app(tmp.path());
+        let server = seed(&core);
+        let path = core.config_dir.join("network-removal.json");
+        let profiles = core.config_dir.join("network-servers.json");
+        let saved = fs::read(&profiles).unwrap();
+        for damaged in ["{", "{}", r#"{"version":9,"epoch":3,"pending":null}"#] {
+            fs::write(&path, damaged).unwrap();
+            let reopened = app(tmp.path());
+            for (cmd, args) in [
+                ("netServers", json!([])),
+                ("desktopTool", json!(["connectionList", "/", {}])),
+                ("loadCfg", json!(["networks"])),
+                ("netServerRemove", json!([server.id])),
+            ] {
+                let message = reopened.call(cmd, args).unwrap_err();
+                assert!(
+                    message.contains("Red y Conexiones")
+                        && message.contains("network-removal.json"),
+                    "{cmd}: {message}"
+                );
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+            assert_eq!(fs::read(&profiles).unwrap(), saved);
+        }
     }
 
     #[test]

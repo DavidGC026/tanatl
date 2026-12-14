@@ -53,3 +53,26 @@ Una solicitud externa con respuesta perdida puede finalizar tarde. El servicio d
 2. Examinar sin modificar los JSON `network-removal`, `network-secrets`, `network-servers`, `networks` y `connections-system`. Comprobar espacio, propiedad y permisos. Resolver primero el problema de almacenamiento. Un diario válido se reprocesa al reabrir. No vaciarlo ni reducir la revisión.
 3. Si los datos están dañados, trabajar en una copia aislada, sin red ni llavero real. Restaurar sólo un conjunto coherente y conocido que contemple las bajas confirmadas. Contrastar cuentas, credenciales referenciadas y políticas de inicio. Si no existe evidencia suficiente para reconstruir la última intención, conservar el bloqueo y solicitar revisión manual. El explorador de archivos locales sigue disponible.
 4. Tras validar la copia, recuperar el conjunto con la aplicación cerrada y revisar Red antes de habilitar el autoinicio. No borrar credenciales por nombre del servidor, ni retirar llaves SSH compartidas.
+
+El bloqueo abarca **Red, Conexiones, la lectura de ubicaciones heredadas y las operaciones de modificación**. `connectionList` atraviesa el mismo bloqueo de registro que `netServers`. La recuperación del diario al arrancar tampoco debe inferir el estado de un servidor a partir de los montajes visibles. Un llavero lento es un caso distinto. Al abrir Red, la limpieza pendiente puede esperar hasta unos tres segundos por consulta al servicio de secretos y tramita hasta dos bajas por pasada. Si se bloquea, desbloquea el llavero y vuelve a abrir Red.
+
+Para conservar los registros antes de cualquier reparación o actualización, cierra también las instancias de autoinicio. Elige una ruta privada en un volumen sano. El ejemplo usa el directorio personal y no sobrescribe respaldos anteriores.
+
+```sh
+(
+  set -eu
+  umask 077
+  base=${XDG_CONFIG_HOME:-"$HOME/.config"}
+  copia=$(mktemp -d "$HOME/tanatl-respaldo.XXXXXXXX")
+  for nombre in tanatl fluent-explorer-tauri; do
+    if [ -d "$base/$nombre" ]; then
+      test ! -L "$base/$nombre"
+      cp -a -- "$base/$nombre" "$copia/"
+      diff -qr --no-dereference -- "$base/$nombre" "$copia/$nombre"
+    fi
+  done
+  printf '%s\\n' "$copia"
+)
+```
+
+Una copia tomada tras el fallo sirve para conservar evidencia. No demuestra que el registro sea coherente. Una vez contrastada otra copia sana en un entorno aislado, conserva el directorio afectado con otro nombre y restituye la carpeta completa verificada con el mismo usuario y permisos. No combines generaciones ni habilites el inicio de sesión hasta comprobar que todas las bajas confirmadas siguen aplicadas. La copia no contiene el llavero de Secret Service.
