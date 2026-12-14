@@ -43,6 +43,9 @@ def tree():
         for name in sorted(dirs + files):
             path = Path(base, name)
             require(not path.is_symlink(), f"Enlace inesperado en {path}")
+            # A linked worktree records its external Git directory in a root file.
+            if path == Path(".git"):
+                continue
             if name in files:
                 digest.update(os.fsencode(path) + b"\0" + bytes.fromhex(sha(path)))
     return digest.hexdigest()
