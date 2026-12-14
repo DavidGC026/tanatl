@@ -45,6 +45,21 @@ En IdeapadS81 se repitieron el smoke de Wayland sobre 100 000 entradas en tmpfs,
 
 Tras compilar el núcleo, ejecuta `python3 scripts/test-network-recovery.py` para lanzar las dos pruebas sobre loopback con rclone, sshfs, OpenSSH, fusermount3, iproute2 y util-linux. El ensayo opcional `isolated_sshfs_trust_auth_enumeration_and_roundtrip` usa un servidor SSH/SFTP desechable en loopback, dos claves de host distintas para comprobar la confianza y una clave de cliente temporal. Crea `fixture.txt` y `folder with spaces` en la raíz servida. La prueba monta por SSHFS, interrumpe un movimiento preparado hacia una carpeta temporal del montaje y reabre dos veces el diario local. Comprueba que la cola exige revisión, que conserva el origen y que el destino sigue vacío. En IdeapadS81 se ejecutó con `rclone serve sftp` en espacios de nombres privados de usuario, red y montaje. La prueba WebDAV de bisync usó otro servidor rclone de loopback.
 
+### Colisiones SSHFS en loopback
+
+La variante rclone anterior comprueba el rechazo de publicaciones sin enlaces duros. En el cliente antiguo se usa `TANATL_TEST_OLD_SSHFS=1`. Para la variante de escritura usa una VM de red privada con sólo loopback, FUSE, SSHFS 3.7.7 y un servidor OpenSSH desechable con `internal-sftp` y enlaces duros. Usa una cuenta de prueba con una carpeta personal temporal que contenga `fixture.txt` y `folder with spaces/`. Prepara una clave de cliente de prueba autorizada y una entrada known_hosts alternativa con el mismo host y puerto y otra clave de servidor. Usa exclusivamente datos desechables.
+
+En una sesión aislada de esa VM, exporta `FLUENT_SSHFS_TEST_HOST=127.0.0.1`, `FLUENT_SSHFS_TEST_PORT`, `FLUENT_SSHFS_TEST_USER`, `FLUENT_SSHFS_TEST_CLIENT_KEY` y `FLUENT_SSHFS_TEST_CHANGED_HOSTS`. Las dos últimas variables contienen las rutas de esos archivos de prueba. El controlador de la VM debe aportar `FLUENT_SSHFS_TEST_PASS` en el entorno del proceso de prueba, sin escribirlo en el historial, los argumentos ni el informe. No uses un agente SSH personal.
+
+```sh
+env -u SSH_AUTH_SOCK -u TANATL_TEST_OLD_SSHFS -u TANATL_TEST_SSHFS_NO_LINKS \
+  cargo test --locked --manifest-path crates/explorer-core/Cargo.toml --lib \
+  sshfs::integration_tests::isolated_sshfs_trust_auth_enumeration_and_roundtrip -- --ignored --exact
+```
+
+La prueba fija la huella del servidor efímero y abre dos montajes distintos del mismo recurso. En ocho rondas sincroniza dos escritores por barrera. Exige un solo ganador, verifica los bytes publicados y los del origen perdedor. Para dos carpetas exige ambos rechazos sin modificar los orígenes. El código está en `sshfs/publication.rs`. Para el caso sin enlaces, usa el mismo servidor con un cliente de prueba configurado con `-o disable_hardlink` y exporta `TANATL_TEST_SSHFS_NO_LINKS=1` en lugar de quitar esa variable. Ninguna ronda finita certifica todos los comportamientos de otro servidor.
+
+
 ### Organización por extensión, fecha o metadatos de audio
 
 Ejecuta `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib automation::tests` y `cargo test --manifest-path crates/explorer-core/Cargo.toml --lib transfers::recovery_tests`. Las pruebas crean su propio material de ensayo. La prueba de artista y álbum usa FFmpeg y ffprobe para generar dos pistas, incluida una etiqueta con separadores de ruta.

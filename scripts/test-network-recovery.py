@@ -68,11 +68,13 @@ def sshfs(root, env):
     public_fields = (keys / "alternate_ed25519.pub").read_text().split()[:2]
     alternate.write_text("[127.0.0.1]:18433 " + " ".join(public_fields) + "\n")
     password = secrets.token_urlsafe(24)
-    options = ["--user", "fixture", "--authorized-keys", keys / "client_ed25519.pub",
+    options = ["--vfs-cache-mode", "writes", "--vfs-write-back", "0s",
+               "--user", "fixture", "--authorized-keys", keys / "client_ed25519.pub",
                "--key", keys / "host_ed25519"]
     with server("sftp", directory, 18433, options, dict(env, RCLONE_PASS=password)):
         run_test("sshfs::integration_tests::isolated_sshfs_trust_auth_enumeration_and_roundtrip",
-                 dict(env, FLUENT_SSHFS_TEST_HOST="127.0.0.1", FLUENT_SSHFS_TEST_PORT="18433",
+                 # This SFTP fixture does not implement hardlink@openssh.com.
+                 dict(env, TANATL_TEST_SSHFS_NO_LINKS="1", FLUENT_SSHFS_TEST_HOST="127.0.0.1", FLUENT_SSHFS_TEST_PORT="18433",
                       FLUENT_SSHFS_TEST_USER="fixture", FLUENT_SSHFS_TEST_PASS=password,
                       FLUENT_SSHFS_TEST_CLIENT_KEY=str(keys / "client_ed25519"),
                       FLUENT_SSHFS_TEST_CHANGED_HOSTS=str(alternate)))
@@ -120,7 +122,7 @@ def main():
         webdav(root, env)
     finally:
         for path in fixture_mounts(root):
-            subprocess.run(["fusermount3", "-u", "-z", "--", path], check=False, timeout=5)
+            subprocess.run(["fusermount3", "-u", "--", path], check=False, timeout=5)
         if fixture_mounts(root):
             raise RuntimeError(f"El montaje temporal sigue activo en {root}")
         shutil.rmtree(root)

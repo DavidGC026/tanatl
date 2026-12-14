@@ -1123,32 +1123,33 @@ mod integration_tests {
                 assert!(e.contains("enlaces duros"), "{e}");
                 assert_eq!(fs::read(&src).unwrap(), b"SSHFS roundtrip");
                 assert!(!path.join("published.txt").exists());
-                return Ok(());
+                fs::remove_file(&src).unwrap();
+            } else {
+                core.call("smartRename", json!([src, "published.txt"]))?;
+                assert_eq!(
+                    fs::read(path.join("published.txt")).unwrap(),
+                    b"SSHFS roundtrip"
+                );
+                fs::remove_file(path.join("published.txt")).unwrap();
+                let peer = ExplorerCore::with_dirs(
+                    temp.path().join("peer-home"),
+                    temp.path().join("peer-config"),
+                    temp.path().join("peer-cache"),
+                )?;
+                private_dir(&peer.config_dir.join("sshfs"))?;
+                fs::copy(
+                    core.config_dir.join("sshfs/known_hosts"),
+                    peer.config_dir.join("sshfs/known_hosts"),
+                )
+                .map_err(|e| e.to_string())?;
+                let second = peer.call("netMount", json!([location]))?;
+                assert_eq!(second["ok"], 1, "{second}");
+                let other = Path::new(second["mountPath"].as_str().unwrap());
+                assert_ne!(path, other);
+                let race = std::panic::catch_unwind(|| publication::collisions(&path, other));
+                assert!(unmount(other));
+                race.map_err(|_| "Falló la prueba de colisión SSHFS")?;
             }
-            core.call("smartRename", json!([src, "published.txt"]))?;
-            assert_eq!(
-                fs::read(path.join("published.txt")).unwrap(),
-                b"SSHFS roundtrip"
-            );
-            fs::remove_file(path.join("published.txt")).unwrap();
-            let peer = ExplorerCore::with_dirs(
-                temp.path().join("peer-home"),
-                temp.path().join("peer-config"),
-                temp.path().join("peer-cache"),
-            )?;
-            private_dir(&peer.config_dir.join("sshfs"))?;
-            fs::copy(
-                core.config_dir.join("sshfs/known_hosts"),
-                peer.config_dir.join("sshfs/known_hosts"),
-            )
-            .map_err(|e| e.to_string())?;
-            let second = peer.call("netMount", json!([location]))?;
-            assert_eq!(second["ok"], 1, "{second}");
-            let other = Path::new(second["mountPath"].as_str().unwrap());
-            assert_ne!(path, other);
-            let race = std::panic::catch_unwind(|| publication::collisions(&path, other));
-            assert!(unmount(other));
-            race.map_err(|_| "Falló la prueba de colisión SSHFS")?;
             crate::network_servers::verify_mounted_removal(&core, &location, &path);
             crate::transfers::recovery_tests::interrupted_sshfs_move_requires_review(&path);
             let reused = call("netMount", &location);
