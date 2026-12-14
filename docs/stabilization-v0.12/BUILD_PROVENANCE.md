@@ -1,9 +1,9 @@
 # Procedencia de compilación de Tanatl
 
-La revisión de compilación de RC2 es `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Los cambios posteriores de CI, la prueba gráfica y los informes se pueden consultar en la punta de `astra/hardening-rc2`. Para rehacer el artefacto de referencia, usar un árbol separado en esa revisión. Para compilar cualquier otra revisión, generar un manifiesto nuevo desde esa revisión.
+La compilación histórica de la fase 4 fue `8263a3b8356f20dd19bdf425e9a2f39b77dd14e6`. Los cambios posteriores de CI, la prueba gráfica y los informes se pueden consultar en la punta de `astra/hardening-rc2`. Para el cierre usa el commit revisado de `astra/release-finalization` y genera un manifiesto nuevo. En la fase 4, el procedimiento con worktree incluía el fichero `.git` en la huella. Para reconstruir la referencia histórica usa un clon normal en `8263a3b`. Desde `069aab6`, tanto el fichero de enlace del worktree como el directorio de metadatos quedan fuera de la huella. `test-production.py` compara el clon, el worktree y el tarball extraído y exige el rechazo de fuentes modificadas.
 
 ```sh
-git worktree add --detach ../tanatl-build 8263a3b8356f20dd19bdf425e9a2f39b77dd14e6
+git worktree add --detach ../tanatl-build HEAD
 cd ../tanatl-build
 npm ci --ignore-scripts
 cargo fetch --locked --manifest-path src-tauri/Cargo.toml
@@ -50,4 +50,4 @@ La nueva compilación dio `6faf27fc0769defbacb34dfad42f67bdb7f4688ccd1244e36a779
 
 Esto da trazabilidad local ante mezclas accidentales de artefactos. Las sumas no autentican al productor frente a un atacante capaz de sustituir código, manifiesto y recibos. No se ha firmado la entrega ni se garantiza igualdad bit a bit. El compilador, el enlazador, los paquetes del sistema y el entorno de construcción siguen influyendo. Las comprobaciones de cadenas QA complementan la exclusión en compilación y no prueban propiedades generales del programa. Los módulos cargados en tiempo de ejecución y los programas externos no aparecen necesariamente en `DT_NEEDED`.
 
-Para probar el aislamiento se necesitan las opciones de bubblewrap a partir de 0.10. La lista inicial de paquetes de Ubuntu 24.04 contiene 0.9.0 y carece de `--bind-fd` y `--ro-bind-fd`. Se verificó la incorporación de ambas opciones en la fuente upstream 0.10.0. El índice de Ubuntu 26.04 proporciona 0.11.1 y las bibliotecas de desarrollo de GTK3, WebKitGTK 4.1 y VTE. Los trabajos de núcleo y aplicación utilizan esa imagen y el de núcleo comprueba explícitamente la opción antes de ejecutar la prueba del sistema. En Debian 13 se probó 0.12.0. El DEB se dirige a Debian 13 amd64. No se ha probado su compatibilidad con otras distribuciones.
+El requisito de bubblewrap es funcional. Deben funcionar `--bind-fd`, `--ro-bind-fd` y `--disable-userns` junto con los espacios de nombres sin privilegios. El paquete Ubuntu 24.04 `0.9.0-1ubuntu0.3` incorpora un retroporte comprobado por el auditor. Por eso los paquetes exigen bubblewrap sin imponer un mínimo numérico de 0.10. Consulta `bwrap --help` y ejecuta la prueba del sistema como usuario ordinario. El extractor intenta el aislamiento real y, si falla, consulta las opciones con plazo acotado para diagnosticar el error. No existe una vía de extracción integrada sin sandbox. En esta fase se mantiene el runner Ubuntu 26.04.

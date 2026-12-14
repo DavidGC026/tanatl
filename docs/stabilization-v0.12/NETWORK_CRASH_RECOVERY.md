@@ -56,7 +56,7 @@ Una solicitud externa con respuesta perdida puede finalizar tarde. El servicio d
 
 El bloqueo abarca **Red, Conexiones, la lectura de ubicaciones heredadas y las operaciones de modificación**. `connectionList` atraviesa el mismo bloqueo de registro que `netServers`. La recuperación del diario al arrancar tampoco debe inferir el estado de un servidor a partir de los montajes visibles. Un llavero lento es un caso distinto. Al abrir Red, la limpieza pendiente puede esperar hasta unos tres segundos por consulta al servicio de secretos y tramita hasta dos bajas por pasada. Si se bloquea, desbloquea el llavero y vuelve a abrir Red.
 
-Para conservar los registros antes de cualquier reparación o actualización, cierra también las instancias de autoinicio. Elige una ruta privada en un volumen sano. El ejemplo usa el directorio personal y no sobrescribe respaldos anteriores.
+Antes de cualquier reparación o actualización, detén las transferencias, cierra también las instancias de autoinicio y comprueba con `findmnt` que no queden montajes en las carpetas de configuración. Si están ocupados, espera. El ejemplo omite el enlace simbólico que la migración puede dejar en la ruta antigua. Elige una ruta privada en un volumen sano. El ejemplo usa el directorio personal y no sobrescribe respaldos anteriores.
 
 ```sh
 (
@@ -65,13 +65,13 @@ Para conservar los registros antes de cualquier reparación o actualización, ci
   base=${XDG_CONFIG_HOME:-"$HOME/.config"}
   copia=$(mktemp -d "$HOME/tanatl-respaldo.XXXXXXXX")
   for nombre in tanatl fluent-explorer-tauri; do
-    if [ -d "$base/$nombre" ]; then
-      test ! -L "$base/$nombre"
-      cp -a -- "$base/$nombre" "$copia/"
+    if [ -d "$base/$nombre" ] && [ ! -L "$base/$nombre" ]; then
+      cp -ax -- "$base/$nombre" "$copia/"
       diff -qr --no-dereference -- "$base/$nombre" "$copia/$nombre"
     fi
   done
-  printf '%s\\n' "$copia"
+  test -d "$copia/tanatl" || test -d "$copia/fluent-explorer-tauri"
+  printf '%s\n' "$copia"
 )
 ```
 

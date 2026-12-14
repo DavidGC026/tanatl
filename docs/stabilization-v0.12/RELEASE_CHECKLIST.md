@@ -1,6 +1,33 @@
 # Preparación para distribución
 
-## Candidata de la fase 4
+## Cierre de RC2
+
+- [ ] Verificar que la rama y el recibo pertenecen a la revisión elegida. Mantener `0.12.0-rc.2` mientras se revisa el diferencial.
+- [ ] Exigir **cinco trabajos verdes en GitHub Actions** para el commit que se integrará. Comprobar Frontend, Núcleo, App y los dos trabajos RustSec. En App revisar el decodificador, ambos smokes, producción, los controles de procedencia, el DEB y las fuentes de Arch. Un resultado local o de otro SHA no cierra este punto.
+- [ ] Revisar los avisos de GLib y bibliotecas sin mantenimiento según [seguridad](SECURITY_REVIEW.md). Mantener el veto de Clippy a `array_iter_str`.
+- [ ] Completar las [comprobaciones físicas](PHYSICAL_TEST_CHECKLIST.md) y confirmar el contrato del servidor SFTP y su sistema de archivos.
+- [ ] Antes de distribuir a terceros, firmar las sumas de los artefactos finales y comprobar la firma independientemente.
+
+## Actualización y vuelta atrás
+
+Antes de actualizar desde 0.11 o RC1, termina las transferencias, desactiva el montaje automático, desmonta normalmente los recursos libres y cierra todas las instancias. Haz el [respaldo privado](NETWORK_CRASH_RECOVERY.md#diario-ilegible) y conserva el paquete anterior. Comprueba el recibo y `tanatl --version` tras instalar. Verifica en dos aperturas los perfiles conservados, las bajas, los marcadores y las políticas de inicio antes de reactivar el autoinicio.
+
+Para volver atrás, conserva por separado el estado de RC2 y usa sólo una copia compatible y coherente con las bajas confirmadas. RC1 ignora la generación de la credencial y puede dejar una clave huérfana. Vuelve a introducir la contraseña en la versión elegida con el llavero desbloqueado y confirma la cuenta y el servidor. No limpies claves por host ni retires una credencial sin confirmar que ninguna cuenta activa la referencia. Si faltan pruebas de las bajas, mantén la red desactivada y revisa el registro antes de restaurar.
+
+## Firma previa a la distribución
+
+En un directorio que contenga únicamente los artefactos revisados y el manifiesto, genera las sumas y firma con una clave de publicación ya autorizada. Define `HUELLA` con su huella completa. Mantén la clave privada fuera del repositorio, de los paquetes y de CI.
+
+```sh
+find . -type f ! -name SHA256SUMS ! -name SHA256SUMS.asc -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+gpg --local-user "$HUELLA" --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+El destinatario debe cotejar la huella del firmante por un canal independiente, verificar la firma y después las sumas. La trazabilidad local por sí sola no autentica a quien compiló el paquete ni garantiza igualdad bit a bit.
+
+## Requisitos
 
 En RC2, [el proceso de producción](BUILD_PROVENANCE.md) requiere un árbol limpio, Python 3.11+, binutils y las dependencias del README. El DEB requiere bubblewrap para el extractor integrado. Antes de instalar verificar `sha256sum -c SHA256SUMS` y contrastar el commit con el manifiesto. Conservar una copia de las configuraciones de red antes de probar una versión anterior. RC1 desconoce los identificadores de contraseña por generación.
 
@@ -13,6 +40,7 @@ npm ci
 npm test
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run build:debug
+gst-inspect-1.0 avdec_h264
 python3 -B scripts/smoke-network.py
 npm run test:smoke
 cargo fetch --locked --manifest-path src-tauri/Cargo.toml
@@ -24,7 +52,7 @@ ldd src-tauri/target/release/tanatl
 
 Para instalar por usuario tras la compilación, `python3 scripts/install-local.py` sustituye el binario local y crea el lanzador. Para usar autoinicio, el comando `tanatl` debe estar en el PATH de la sesión. Evitar mezclar instalaciones del usuario y del sistema.
 
-Se mantienen opcionales GVfs y sus módulos SMB, NFS, SFTP y WebDAV, smbclient, Avahi, SSHFS con OpenSSH y FUSE3, secret-tool y Secret Service, rclone, wl-clipboard, FFmpeg, ImageMagick, Poppler, bubblewrap, LibreOffice, Git y Ark. Para publicar sin reemplazo en SSHFS, consultar la [compatibilidad](NETWORK_CONNECTIONS_FIX.md). La creación de comprimidos usa Ark.
+Se mantienen opcionales GVfs y sus módulos SMB, NFS, SFTP y WebDAV, smbclient, Avahi, SSHFS con OpenSSH y FUSE3, secret-tool y Secret Service, rclone, wl-clipboard, FFmpeg, ImageMagick, Poppler, LibreOffice, Git y Ark. Para publicar sin reemplazo en SSHFS, consultar la [compatibilidad](NETWORK_CONNECTIONS_FIX.md). La creación de comprimidos usa Ark.
 
 ## Recetas locales
 
