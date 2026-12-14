@@ -1,4 +1,30 @@
-# Resolución de la auditoría independiente de RC1
+# Resolución de las auditorías de Tanatl
+
+## Cierre de RC2 · 14 de diciembre de 2026
+
+Base `d418228b894099a87338c626990de09d768117e5`, rama local `astra/release-finalization`, versión `0.12.0-rc.2`. Se consultaron los cuatro [informes de Claude](https://github.com/DavidGC026/tanatl/tree/e12a79acb1c48131ff444ded6b2bbb97d2ee72ba/auditoria-rc2) sin modificar la evidencia. El [run de la base](https://github.com/DavidGC026/tanatl/actions/runs/49181066685) falló en vídeo según el informe independiente. **Pendiente de revisión y de los cinco trabajos verdes del nuevo commit.** Sin publicación estable.
+
+| Hallazgo | Estado y commit | Comprobación y límites |
+| --- | --- | --- |
+| RC2-01 · CI | Corregido localmente en `1fc1559` | App instala libav y comprueba `avdec_h264`. Se decodificó un MP4 con GStreamer. El smoke con libav prioritario y OpenH264 desactivado en la VM completó 212 comprobaciones. El resultado remoto sigue pendiente. |
+| RC2-02 · Worktrees | Corregido en `069aab6` | Antes, en `d418228`, clon y worktree dieron `c542ea2c…` y `19aeec35…`. Después coincidieron clon, worktree y tarball. Pasaron los 11 casos de `test-production.py`, incluido RC1 con SHA-256 recalculado. |
+| RC2-03 · Diario | Protección conservada en `ba83a7d` y `74c69cd` | `invalid_journal_blocks_both_managers_without_changing_any_profile` cubre JSON truncado, esquema inválido y versión incompatible. Se probó el respaldo privado con datos sintéticos y enlace heredado. La recuperación [sigue siendo manual](NETWORK_CRASH_RECOVERY.md#diario-ilegible). |
+| RC2-04 · Bubblewrap | Corregido en `b018afb` y `74c69cd` | Se ejercitaron el aislamiento real sin privilegios, la ausencia de bwrap, los espacios de nombres bloqueados y un ZIP dañado. Una simulación sin las opciones de descriptor verificó el aviso de capacidades. Ningún fallo publicó contenido. El retroporte de Ubuntu lo comprobó Claude. |
+| RC2-05 · Extractor | Corregido en `d39df22` | El padre recorre una vez la salida tras la terminación del trabajador. Usa descriptores con `O_PATH` y `NOFOLLOW`, verifica identidad, tipos, enlaces, permisos, profundidad, recuentos y bytes. Las regresiones de `actions/extract/verify.rs` incluyen FIFO, socket, sustitución, enlaces, permisos y contabilidad falsa. |
+| RC2-06 y R-06 · SSHFS | Mitigados en `a580ca2` y `1289e99` | `sshfs/publication.rs` centraliza `RENAME_NOREPLACE` y sus diagnósticos. Dos montajes OpenSSH con SSHFS 3.7.7, ocho colisiones de archivos con un único ganador, ambos intentos sobre carpetas rechazados. Se conservó el origen con 3.7.3 y con enlaces duros deshabilitados. Véase [repetición](../../TESTING.md#colisiones-sshfs-en-loopback). |
+| RC2-07 y RC2-08 · Credenciales | Documentados en `74c69cd` y `ba83a7d` | [Actualización y reversión](RELEASE_CHECKLIST.md#actualización-y-vuelta-atrás). RC1 desconoce las generaciones. Un llavero lento todavía puede retrasar Red. Se probaron el llavero privado y el volumen lleno. |
+| RC2-09 · Vídeo sin códec | Parcial en `1fc1559` y `74c69cd` | DEB recomienda y Arch declara los complementos de GStreamer. Falta comprobar qué muestra el visor en un escritorio sin decodificador. |
+| R-11 a R-13 · Dependencias y firma | Seguimiento en `74c69cd` | Se conserva la protección de Clippy para GLib. [Firma de sumas](RELEASE_CHECKLIST.md#firma-previa-a-la-distribución) documentada. No se firmaron artefactos ni se generaron claves de distribución. |
+
+### Evidencia local y alcance
+
+- Linux x86-64, User Mode Linux, WebKitGTK, Xvfb y servidores desechables. Rustfmt, Cargo check y Clippy con `-D warnings` pasaron en ambos crates. El núcleo aprobó 258 pruebas con 13 omitidas de forma predeterminada y Tauri 11 con una omitida. Pasaron los cinco grupos frontend, el aislamiento con bubblewrap y la recuperación. Los recorridos gráficos se solapan. El ampliado completó 277 comprobaciones y el de dos ventanas confirmó cancelación, baja y reapertura. Persisten los diagnósticos GIO del dispositivo virtual descritos en [seguridad](SECURITY_REVIEW.md).
+- Se probaron Samba, SFTP, WebDAV TLS y NFSv3 montado por el sistema. Al usar rclone como servidor SFTP sin enlaces duros el primer ensayo esperaba erróneamente publicar. El ensayo actualizado exige el rechazo. Para leer durante una escritura aún abierta el servidor desechable necesita caché de escritura. Al activarla en el fixture pasaron también la retirada del perfil y la recuperación.
+- Compilación optimizada desde el worktree limpio `a580ca23b6688a5b4a283448229045b024f9a755`. Los cambios posteriores afectan a pruebas y documentación. El ELF y el recibo extraídos del DEB coinciden con los de la compilación. Pasó `makepkg --verifysource` en una VM Debian con herramientas de Arch. Quedan pendientes la compilación nativa en Arch y DVG OS y el ciclo de instalación de este nuevo DEB. Las pruebas anteriores de instalación corresponden a la fase 4.
+- Cargo audit revisó 225 y 526 dependencias. Cero vulnerabilidades clasificadas, 5 y 8 avisos respectivamente, incluido RUSTSEC-2024-0429. npm audit informó cero vulnerabilidades.
+- En SSHFS se exige que el servidor SFTP respete la publicación exclusiva como OpenSSH. La prueba de enlaces utiliza dos nombres temporales en destino durante la escritura, con coste de red. No acredita por sí sola la atomicidad de cualquier servidor. Se rechaza el cambio de nombre de una carpeta completa o enlace en SSHFS, incluida la publicación de una extracción agrupada. El archivo comprimido y los originales permanecen disponibles. Se verificó una extracción de archivo único y el rechazo de un grupo sobre SSHFS. Repetir en el [entorno físico](PHYSICAL_TEST_CHECKLIST.md) con datos desechables.
+
+## Auditoría independiente de RC1
 
 El 13 de diciembre de 2026, `git ls-remote origin` devolvió `079fd071b69b20801255041473d8cc36ac333d5c` para `main` y `8697ad7fce3314f986e086230aea739f016589a4` para `claude`. La rama larga sugerida ya no apareció. Leí los cinco informes y el parche en `claude:auditoria-rc1/`. El directorio de evidencia se consultó fuera del árbol de trabajo. `git diff --name-only a66260d 079fd07` sólo enumera documentación. La rama independiente de esta fase es `astra/hardening-rc2`.
 
