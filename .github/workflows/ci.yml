@@ -31,7 +31,7 @@ jobs:
 
   core:
     name: Núcleo (explorer-core)
-    # Mount pinned descriptors using bubblewrap >= 0.10.
+    # Mount pinned descriptors, including distributions with backported support.
     runs-on: ubuntu-26.04
     defaults:
       run:
@@ -55,12 +55,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: bwrap --help | grep -F -- '--bind-fd'
+      - run: |
+          bwrap --help | grep -F -- '--bind-fd'
+          bwrap --help | grep -F -- '--ro-bind-fd'
       - run: cargo test --locked --lib sandbox_denies -- --ignored --nocapture
 
   app:
     name: App (Tauri)
-    # Mount pinned descriptors using bubblewrap >= 0.10.
+    # Mount pinned descriptors, including distributions with backported support.
     runs-on: ubuntu-26.04
     defaults:
       run:
@@ -96,13 +98,16 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
-          sudo apt-get install -y xvfb xauth dbus-x11 bubblewrap ffmpeg poppler-utils acl gstreamer1.0-plugins-good
+          sudo apt-get install -y xvfb xauth dbus-x11 bubblewrap ffmpeg poppler-utils acl \
+            gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-tools
+          gst-inspect-1.0 avdec_h264
           npm ci
           npm run build:debug
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" python3 -B scripts/smoke-network.py
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x960x24" npm run test:smoke
           python3 -B packaging/production.py build
           python3 -B packaging/test-production.py
+          bash packaging/deb.sh "$(mktemp -d)"
           bash packaging/arch/prepare.sh "$(mktemp -d)"
           if grep -aFq 'Explorer initialization finishes with the effective native profile' src-tauri/target/release/tanatl; then
             echo 'El binario contiene el arnés de pruebas' >&2

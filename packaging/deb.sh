@@ -25,6 +25,7 @@ Architecture: $arch
 Maintainer: Tanatl <tanatl@localhost.invalid>
 Homepage: https://github.com/DavidGC026/tanatl
 Depends: bubblewrap, libc6 (>= 2.39), libgcc-s1, libarchive13t64, libgtk-3-0t64, libglib2.0-0t64, libgdk-pixbuf-2.0-0, libcairo2, libdbus-1-3, libwebkit2gtk-4.1-0, libjavascriptcoregtk-4.1-0, libsoup-3.0-0, libvte-2.91-0, libsqlite3-0
+Recommends: gstreamer1.0-plugins-good, gstreamer1.0-libav
 Suggests: gvfs-backends, gvfs-fuse, smbclient, sshfs, openssh-client, fuse3, libsecret-tools, ffmpeg, poppler-utils, ark, rclone, wl-clipboard
 Description: Explorador de archivos de DVG OS (validación local)
  Gestor de archivos para Linux con pestañas, dos paneles y conexiones de red.

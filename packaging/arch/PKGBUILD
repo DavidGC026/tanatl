@@ -9,7 +9,8 @@ license=('MIT')
 options=('!strip' '!debug')
 depends=('bubblewrap' 'glibc' 'gcc-libs' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'webkit2gtk-4.1' 'vte3' 'sqlite' 'libarchive')
 makedepends=('python>=3.11' 'binutils' 'rust' 'nodejs>=22' 'npm' 'pkgconf')
-optdepends=('gvfs-smb: SMB' 'smbclient: recursos compartidos' 'gvfs-nfs: NFS'
+optdepends=('gst-libav: decodificación H.264' 'gst-plugins-good: contenedor MP4'
+            'gvfs-smb: SMB' 'smbclient: recursos compartidos' 'gvfs-nfs: NFS'
             'gvfs: SFTP y WebDAV' 'sshfs: solo lectura antes de 3.7.7' 'openssh: cliente SSH'
             'fuse3: montajes de usuario' 'libsecret: llavero' 'ffmpeg: multimedia'
             'poppler: vista previa de PDF' 'ark: creación de comprimidos'
