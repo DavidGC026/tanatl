@@ -506,21 +506,10 @@ fn publish(
         } else {
             duplicate_name(original_name, is_dir, number)
         };
-        match rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            staged,
-            parent,
-            &name,
-            RenameFlags::NOREPLACE,
-        ) {
+        match crate::sshfs::rename_noreplace(rustix::fs::CWD, staged, parent, &name) {
             Ok(()) => return Ok((name, number)),
-            Err(rustix::io::Errno::EXIST) => continue,
-            Err(error) => {
-                return Err(crate::sshfs::publication_error(
-                    &anchored(parent),
-                    error.into(),
-                ))
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
         }
     }
     Err(io::Error::other(
@@ -954,19 +943,13 @@ pub(crate) fn transfer_checkpointed(
                         &destination_parent,
                         name,
                         rustix::fs::AtFlags::SYMLINK_FOLLOW,
-                    )?;
+                    )
+                    .map_err(|e| crate::sshfs::publication_error(destination, e.into()))?;
                     return Ok(name.to_owned());
                 }
             }
-            rustix::fs::renameat_with(
-                rustix::fs::CWD,
-                &staged,
-                &destination_parent,
-                name,
-                RenameFlags::NOREPLACE,
-            )
-            .map(|()| name.to_owned())
-            .map_err(|e| crate::sshfs::publication_error(destination, e.into()))
+            crate::sshfs::rename_noreplace(rustix::fs::CWD, &staged, &destination_parent, name)
+                .map(|()| name.to_owned())
         }),
         PublishChoice::Replace(expected) => {
             (|| -> io::Result<OsString> {
@@ -984,7 +967,8 @@ pub(crate) fn transfer_checkpointed(
                     &destination_parent,
                     name,
                     RenameFlags::EXCHANGE,
-                )?;
+                )
+                .map_err(|e| crate::sshfs::publication_error(destination, e.into()))?;
                 // A concurrent replacement in the final check/exchange gap must
                 // be restored, never discarded by the staging destructor.
                 let verification = capture(&staged, expected.0.metadata.dev(), None, 0)
@@ -1000,7 +984,8 @@ pub(crate) fn transfer_checkpointed(
                         &destination_parent,
                         name,
                         RenameFlags::EXCHANGE,
-                    )?;
+                    )
+                    .map_err(|e| crate::sshfs::publication_error(destination, e.into()))?;
                     return Err(error);
                 }
                 previous = Some(expected);
@@ -1120,17 +1105,11 @@ fn rename_managed(
         } else {
             duplicate_name(original_name, is_dir, number)
         };
-        match rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            source,
-            destination,
-            &name,
-            RenameFlags::NOREPLACE,
-        ) {
+        match crate::sshfs::rename_noreplace(rustix::fs::CWD, source, destination, &name) {
             Ok(()) => return Ok(Some(name)),
-            Err(rustix::io::Errno::XDEV) => return Ok(None),
-            Err(rustix::io::Errno::EXIST) if keep_both => continue,
-            Err(error) => return Err(error.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && keep_both => continue,
+            Err(error) => return Err(error),
         }
     }
     Err(io::Error::other(
@@ -1241,13 +1220,9 @@ fn retire_source(
         .unwrap()
         .join(retirement.named.file_name().unwrap())
         .join("source");
-    if let Err(error) = rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        source_path,
-        rustix::fs::CWD,
-        &retired,
-        RenameFlags::NOREPLACE,
-    ) {
+    if let Err(error) =
+        crate::sshfs::rename_noreplace(rustix::fs::CWD, source_path, rustix::fs::CWD, &retired)
+    {
         return Err(format!(
             "La copia verificada está en {}; se conservó el origen: {error}",
             destination.display()
@@ -1285,8 +1260,8 @@ fn retire_source(
         // snapshot still verifies) and nobody has reused that name.
         let complete = !deletion_started || capture(&retired, expected.metadata.dev(), None, 0)
             .and_then(|actual| verify_source(expected, &actual, true)).is_ok();
-        let restored = complete && rustix::fs::renameat_with(rustix::fs::CWD, &retired,
-            rustix::fs::CWD, source_path, RenameFlags::NOREPLACE).is_ok();
+        let restored = complete && crate::sshfs::rename_noreplace(rustix::fs::CWD, &retired,
+            rustix::fs::CWD, source_path).is_ok();
         if restored { let _ = parent.sync_all(); }
         format!("La copia verificada está en {}. No se pudo retirar completamente el origen: {error}. Datos restantes del origen: {}. El retiro puede ser parcial; revisa ambas ubicaciones.", destination.display(), if restored { original } else { &recovery }.display())
     })

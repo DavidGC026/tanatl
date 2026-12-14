@@ -476,13 +476,8 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
         } else {
             duplicate_name(name, metadata.is_dir(), n)
         };
-        match rustix::fs::renameat_with(
-            &source_dir,
-            name,
-            &destination_dir,
-            &destination_name,
-            rustix::fs::RenameFlags::NOREPLACE,
-        ) {
+        match crate::sshfs::rename_noreplace(&source_dir, name, &destination_dir, &destination_name)
+        {
             Ok(()) => {
                 return Ok(if n == 0 {
                     json!({"ok":1,"action":"moved"})
@@ -490,12 +485,11 @@ fn move_to(source: &Path, destination_dir: &Path) -> Result<Value, String> {
                     json!({"ok":1,"action":"kept_both","newName":destination_name.to_string_lossy()})
                 })
             }
-            Err(rustix::io::Errno::EXIST) => continue,
-            Err(rustix::io::Errno::XDEV) => {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                 return operations::copy_or_move_across(&source_parent.join(name), &parent, true)
             }
             Err(e) => {
-                let e = crate::sshfs::publication_error(&parent, e.into());
                 return Err(format!(
                     "No se pudo mover {}; se conservó el origen: {e}",
                     source.display()
@@ -541,17 +535,10 @@ fn rename(source: &Path, name: &str) -> Result<Value, String> {
     if destination == source {
         return Ok(json!({"ok":1}));
     }
-    rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        source,
-        rustix::fs::CWD,
-        &destination,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .map_err(|e| {
-        let e = crate::sshfs::publication_error(source.parent().unwrap_or(source), e.into());
-        format!("No se pudo cambiar el nombre (no se reemplazan archivos existentes): {e}")
-    })?;
+    crate::sshfs::rename_noreplace(rustix::fs::CWD, source, rustix::fs::CWD, &destination)
+        .map_err(|e| {
+            format!("No se pudo cambiar el nombre (no se reemplazan archivos existentes): {e}")
+        })?;
     Ok(json!({"ok":1}))
 }
 

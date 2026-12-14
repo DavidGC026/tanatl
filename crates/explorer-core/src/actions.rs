@@ -394,15 +394,9 @@ fn place(
             parent.join(duplicate_name(name, is_dir, n))
         };
         check()?;
-        match rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            source,
-            rustix::fs::CWD,
-            &target,
-            rustix::fs::RenameFlags::NOREPLACE,
-        ) {
+        match crate::sshfs::rename_noreplace(rustix::fs::CWD, source, rustix::fs::CWD, &target) {
             Ok(()) => return Ok(target),
-            Err(rustix::io::Errno::EXIST) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
         }
     }

@@ -21,15 +21,9 @@ struct Action {
 pub(crate) struct History(Mutex<VecDeque<Action>>);
 
 pub(crate) fn relocate(source: &Path, target: &Path) -> Result<(), String> {
-    match rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        source,
-        rustix::fs::CWD,
-        target,
-        rustix::fs::RenameFlags::NOREPLACE,
-    ) {
+    match crate::sshfs::rename_noreplace(rustix::fs::CWD, source, rustix::fs::CWD, target) {
         Ok(()) => Ok(()),
-        Err(rustix::io::Errno::XDEV) => operations::transfer_named(
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => operations::transfer_named(
             source,
             target.parent().ok_or("Destino inválido")?,
             target.file_name().ok_or("Nombre de destino inválido")?,

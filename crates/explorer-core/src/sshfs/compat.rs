@@ -51,14 +51,14 @@ pub(super) fn describe(mut result: Value, path: &Path, source: &str) -> Value {
 }
 
 pub(crate) fn publication_error(path: &Path, error: std::io::Error) -> std::io::Error {
-    if matches!(error.raw_os_error(), Some(22 | 95 | 30)) {
+    if matches!(error.raw_os_error(), Some(22 | 95 | 30 | 38)) {
         // Resolve /proc/self/fd anchors only on the error path.
         let dir = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         if mount_entries()
             .iter()
             .any(|(root, _)| dir.starts_with(root))
         {
-            return std::io::Error::new(error.kind(),format!("El montaje SSHFS no permite esta escritura segura. Se requiere SSHFS 3.7.7 o posterior con RENAME_NOREPLACE y permiso de escritura. {error}"));
+            return std::io::Error::new(error.kind(),format!("El montaje SSHFS no permite esta publicación segura. Revisa los permisos, SSHFS 3.7.7 o posterior y la compatibilidad del servidor SFTP con la operación solicitada. {error}"));
         }
     }
     error

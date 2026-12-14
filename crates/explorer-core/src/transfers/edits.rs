@@ -1,9 +1,7 @@
 //! In-place rule actions share the transfer lease, cancellation and ledger.
 use super::*;
 use crate::automation::{Edit, TAG_ATTRIBUTE};
-use rustix::fs::{
-    fgetxattr, fsetxattr, openat, renameat_with, Mode, OFlags, RenameFlags, XattrFlags,
-};
+use rustix::fs::{fgetxattr, fsetxattr, openat, Mode, OFlags, XattrFlags};
 
 pub(super) fn run(job: &Job) -> Result<(), String> {
     let (sources, destination, ledger) = {
@@ -140,14 +138,15 @@ impl Entry<'_> {
                 }
                 let mut file = open_regular(&parent, name)?;
                 self.begin_file(&mut file, &parent, name)?;
-                match renameat_with(&parent, name, &parent, new_name, RenameFlags::NOREPLACE) {
+                match crate::sshfs::rename_noreplace(&parent, name, &parent, new_name) {
                     Ok(()) => {}
-                    Err(rustix::io::Errno::EXIST)
-                        if Identity::at(&parent, name)? == selection.entry =>
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::AlreadyExists
+                            && Identity::at(&parent, name)? == selection.entry =>
                     {
                         return Ok(self.result("skipped", &target))
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(error),
                 }
                 parent.sync_all()?;
                 inject_crash_at("EditPublicationGap");

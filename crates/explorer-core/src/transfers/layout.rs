@@ -2,7 +2,7 @@
 //! identified and journaled before it can acquire its public name.
 use super::{inject_crash_at, journal::Identity};
 use crate::search::open_subdirectory;
-use rustix::fs::{mkdirat, renameat_with, Mode, RenameFlags};
+use rustix::fs::{mkdirat, Mode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -213,7 +213,7 @@ fn ensure(
     {
         return Err(changed(path));
     }
-    renameat_with(parent, path, parent, name, RenameFlags::NOREPLACE)?;
+    crate::sshfs::rename_noreplace(parent, path, parent, name)?;
     parent.sync_all()?;
     inject_crash_at("FolderPublicationGap");
     let child = observed(parent, name, &state)?.ok_or_else(|| changed(name))?;

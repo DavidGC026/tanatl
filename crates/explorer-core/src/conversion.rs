@@ -10,10 +10,6 @@ mod verification;
 use crate::performance::Resources;
 use codecs::Limits;
 
-use rustix::{
-    fs::{renameat_with, RenameFlags},
-    io::Errno,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -451,16 +447,15 @@ fn convert_one(
             return Err("Conversión cancelada".into());
         }
         let name = output_name(source, request.format, attempt)?;
-        match renameat_with(
-            &stage_fd,
-            codecs::OUTPUT,
-            folder,
-            name.as_str(),
-            RenameFlags::NOREPLACE,
-        ) {
+        match crate::sshfs::rename_noreplace(&stage_fd, codecs::OUTPUT, folder, name.as_str()) {
             Ok(()) => return Ok(Some(destination.join(name))),
-            Err(Errno::EXIST) if matches!(request.conflict, Conflict::Skip) => return Ok(None),
-            Err(Errno::EXIST) => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    && matches!(request.conflict, Conflict::Skip) =>
+            {
+                return Ok(None)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(format!(
                     "No se pudo publicar el resultado sin reemplazar archivos: {error}"

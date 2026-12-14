@@ -175,13 +175,7 @@ impl Checkpoint<'_> {
             progress(n as u64, source)?;
         }
         output.sync_all()?;
-        rustix::fs::renameat_with(
-            &folder,
-            "data",
-            rustix::fs::CWD,
-            stage,
-            rustix::fs::RenameFlags::NOREPLACE,
-        )?;
+        crate::sshfs::rename_noreplace(&folder, "data", rustix::fs::CWD, stage)?;
         self.discard(destination)?;
         Ok(true)
     }
