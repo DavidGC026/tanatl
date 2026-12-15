@@ -1,6 +1,6 @@
 # Local build from the git archive prepared by packaging/arch/prepare.sh.
 pkgname=tanatl
-pkgver=0.12.0rc.2
+pkgver=0.12.0rc.3
 pkgrel=0.1
 pkgdesc='Explorador de archivos de DVG OS'
 arch=('x86_64')

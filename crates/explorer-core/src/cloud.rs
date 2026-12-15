@@ -938,10 +938,16 @@ mod tests {
         let unknown = tmp.path().join("ilegible.lck");
         fs::write(&unknown, "no es JSON").unwrap();
         let other = lock("otro.txt", "4194305");
-        let mut sleeper = Command::new("sh")
-            .args(["-c", "exec -a rclone sleep 30"])
-            .spawn()
-            .unwrap();
+        // argv[0] = rclone without a shell: `exec -a` is a bash extension, and
+        // /bin/sh is dash on Debian and Ubuntu (CI), where it fails at once.
+        let mut sleeper = {
+            use std::os::unix::process::CommandExt;
+            Command::new("sleep")
+                .arg0("rclone")
+                .arg("30")
+                .spawn()
+                .unwrap()
+        };
         let alive = lock("activo.lck", &sleeper.id().to_string());
         std::thread::sleep(std::time::Duration::from_millis(100));
         release_stale_locks(tmp.path());
