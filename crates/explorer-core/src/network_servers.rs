@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CONFIG: &str = "network-servers";
@@ -519,6 +519,20 @@ pub(crate) fn require_mount(core: &ExplorerCore, root: &Path) -> Result<(), Stri
     }
 }
 
+/// Longest time the login helper keeps retrying servers that are offline, time out
+/// or wait for the wallet. Each attempt has its own network timeout as well.
+const LOGIN_DEADLINE: Duration = Duration::from_secs(15 * 60);
+const LOGIN_RETRIES: [u64; 4] = [5, 20, 60, 120];
+
+/// Wait before the next login attempt: the scheduled retry, or the remaining time
+/// until the deadline once retries are exhausted. `None` means give up now.
+fn login_wait(retry: Option<u64>, deadline: Instant, now: Instant) -> Option<Duration> {
+    let remaining = deadline
+        .checked_duration_since(now)
+        .filter(|d| !d.is_zero())?;
+    Some(retry.map_or(remaining, |s| Duration::from_secs(s).min(remaining)))
+}
+
 pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
     let mut pending: Vec<String> = read(core)?
         .into_iter()
@@ -569,7 +583,9 @@ pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
             move |_, _, _, _, _, _| wake.quit(),
         )
     });
-    let mut delays = [5, 20, 60, 120].into_iter();
+    let mut delays = LOGIN_RETRIES.into_iter();
+    let deadline = Instant::now() + LOGIN_DEADLINE;
+    let mut outcome = Ok(());
     loop {
         pending.retain(|id| {
             let Ok(s) = get(core, id) else { return false };
@@ -605,37 +621,63 @@ pub(crate) fn login(core: &ExplorerCore) -> Result<(), String> {
             break;
         }
         // Retry transient startup races, then wait for desktop network, wallet or
-        // profile changes. Authentication and host identity failures are terminal.
-        let timer = delays.next().map(|seconds| {
-            let wake = events.clone();
-            let timer = glib::timeout_source_new(
-                Duration::from_secs(seconds),
-                None,
-                glib::Priority::DEFAULT,
-                move || {
-                    wake.quit();
-                    glib::ControlFlow::Break
-                },
-            );
-            timer.attach(None);
-            timer
+        // profile changes until the deadline. Authentication and host identity
+        // failures are terminal.
+        let Some(wait) = login_wait(delays.next(), deadline, Instant::now()) else {
+            outcome = Err(format!(
+                "{} equipo(s) no se conectaron en {} minutos; ábrelos desde Red cuando estén disponibles.",
+                pending.len(),
+                LOGIN_DEADLINE.as_secs() / 60
+            ));
+            break;
+        };
+        let wake = events.clone();
+        let timer = glib::timeout_source_new(wait, None, glib::Priority::DEFAULT, move || {
+            wake.quit();
+            glib::ControlFlow::Break
         });
+        timer.attach(None);
         events.run();
-        if let Some(timer) = timer {
-            timer.destroy();
-        }
+        timer.destroy();
         std::thread::sleep(Duration::from_millis(500));
     }
     monitor.disconnect(network_signal);
     if let (Some(bus), Some(signal)) = (bus, wallet_signal) {
         bus.signal_unsubscribe(signal);
     }
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_retries_never_wait_past_the_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(90);
+        assert_eq!(
+            login_wait(Some(5), deadline, now),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            login_wait(Some(120), deadline, now),
+            Some(Duration::from_secs(90))
+        );
+        // After the scheduled retries the helper waits for events, but only until
+        // the deadline, and then gives up.
+        assert_eq!(
+            login_wait(None, deadline, now),
+            Some(Duration::from_secs(90))
+        );
+        assert_eq!(login_wait(None, deadline, deadline), None);
+        assert_eq!(
+            login_wait(Some(5), deadline, deadline + Duration::from_secs(1)),
+            None
+        );
+        let total: u64 = LOGIN_RETRIES.iter().sum();
+        assert!(Duration::from_secs(total) < LOGIN_DEADLINE);
+    }
 
     #[test]
     fn folder_pins_survive_reopening_and_profile_edits() {

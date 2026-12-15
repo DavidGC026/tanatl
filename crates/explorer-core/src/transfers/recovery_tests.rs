@@ -64,6 +64,13 @@ fn crash_child() {
         thread::sleep(Duration::from_secs(5));
         panic!("No se interrumpió la regla");
     }
+    if action == "reopen" {
+        let _core = test_core(&root);
+        for _ in 0..500 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("La limpieza no alcanzó la fase solicitada");
+    }
     let manager = open(&root);
     if action == "retry" {
         retry(&manager).unwrap();
@@ -478,7 +485,10 @@ fn corrupt_special_and_future_records_leave_the_other_jobs_available() {
 fn a_fork_inherited_descriptor_cannot_keep_the_closed_queue_locked() {
     let root = fixture();
     let m = open(root.path());
-    let inherited = m.shared.lease.as_ref().unwrap().try_clone().unwrap();
+    let inherited = match &*m.shared.lease.lock().unwrap() {
+        Lease::Held(fd) => fd.try_clone().unwrap(),
+        _ => panic!("la cola debe tener el diario"),
+    };
     drop(m);
     let next = open(root.path());
     assert!(next.available());
@@ -656,4 +666,252 @@ fn replaced_rename_result_is_never_adopted_with_an_equal_hash() {
     tests::wait_state(&core.transfers, "transfer-1", "review");
     assert_eq!(fs::read(output).unwrap(), b"a.txt");
     assert!(root.join("in/z.txt").is_file());
+}
+
+// H1 (auditoría 2026-12-07): el diario no debe quedar inaccesible para siempre.
+#[test]
+fn a_second_window_regains_the_journal_once_the_first_releases_it() {
+    let temp = fixture();
+    let root = temp.path();
+    fs::create_dir(root.join("out2")).unwrap();
+    // An interrupted job the second window must recover when it gets the journal.
+    crash(root, &root.join("out"), "copy", "Prepared");
+    let first = open(root);
+    let second = open(root);
+    let copy =
+        json!({"action":"copy","destination":root.join("out2"),"sources":[root.join("in/report")]});
+    assert!(!second.available());
+    assert!(second.start(&copy).is_err());
+    assert!(super::tests::list(&second).is_empty());
+    drop(first);
+    assert!(second.available(), "el diario liberado debe poder tomarse");
+    let recovered = super::tests::list(&second);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0]["id"], "transfer-1");
+    let started = second.start(&copy).unwrap();
+    assert_eq!(
+        started["id"], "transfer-2",
+        "no se reutilizan identificadores"
+    );
+    super::tests::wait_state(&second, "transfer-2", "completed");
+    let list = second.call("transferList", &[]).unwrap().unwrap();
+    assert_eq!(list["recoveryErrors"], json!([]));
+    // The recovered job can still be resumed by its new owner.
+    retry(&second).unwrap();
+    wait(&second, "completed");
+}
+
+#[test]
+fn the_network_login_helper_never_takes_the_transfer_journal() {
+    let temp = fixture();
+    let root = temp.path();
+    let helper = crate::ExplorerCore::with_dirs_for_network_login(
+        root.join("home"),
+        root.join("config"),
+        root.join("cache"),
+    )
+    .unwrap();
+    assert!(!helper.transfers.available());
+    assert!(helper
+        .call("transferStart", json!([{"action":"copy","destination":root.join("out"),"sources":[root.join("in/report")]}]))
+        .is_err());
+    let gui = test_core(root);
+    let started = gui
+        .call("transferStart", json!([{"action":"copy","destination":root.join("out"),"sources":[root.join("in/report")]}]))
+        .unwrap();
+    let id = started["id"].as_str().unwrap().to_owned();
+    super::tests::wait_state(&gui.transfers, &id, "completed");
+    assert_eq!(
+        helper.call("transferList", json!([])).unwrap()["jobs"],
+        json!([])
+    );
+    drop(helper);
+    assert!(gui.transfers.available());
+}
+
+// H4 (auditoría 2026-12-07): una caída después de registrar la finalización no
+// debe dejar para siempre el enlace testigo oculto en el destino.
+fn stage_leftovers(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".fluent-transfer-")
+        })
+        .collect()
+}
+fn completed_after_crash(action: &str) -> (tempfile::TempDir, PathBuf) {
+    let temp = if action == "organize" {
+        organization_fixture()
+    } else {
+        fixture()
+    };
+    let root = temp.path();
+    if action == "automation" {
+        fs::File::options()
+            .write(true)
+            .open(root.join("in/report"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(10))
+            .unwrap();
+    }
+    crash(root, &root.join("out"), action, "ItemCompleted");
+    let inner = if action == "organize" {
+        root.join("out/txt")
+    } else {
+        root.join("out")
+    };
+    assert_eq!(
+        stage_leftovers(&inner).len(),
+        1,
+        "la caída debe dejar el testigo"
+    );
+    (temp, inner)
+}
+fn published(inner: &Path) -> PathBuf {
+    fs::read_dir(inner)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
+        .unwrap()
+}
+fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    done()
+}
+#[test]
+fn witness_left_by_a_crash_after_completion_is_released_on_restore() {
+    use std::os::unix::fs::MetadataExt;
+    for action in ["automation", "organize"] {
+        let (temp, inner) = completed_after_crash(action);
+        let root = temp.path();
+        let core = test_core(root);
+        let manager = &core.transfers;
+        assert!(
+            wait_for(|| stage_leftovers(&inner).is_empty()),
+            "{action}: testigo sin liberar"
+        );
+        // The organize rule moves two files: the crash left the second pending.
+        let job = wait(
+            manager,
+            if action == "organize" {
+                "saved"
+            } else {
+                "completed"
+            },
+        );
+        assert!(job["error"].is_null(), "{action}: {job}");
+        let output = published(&inner);
+        let expected: &[u8] = if action == "organize" {
+            b"a.txt"
+        } else {
+            b"the selected original"
+        };
+        assert_eq!(fs::read(&output).unwrap(), expected);
+        assert_eq!(fs::metadata(&output).unwrap().nlink(), 1);
+        // The release is recorded durably in the journal entry.
+        let journal = root.join("config/transfers/transfer-1.json");
+        assert!(
+            wait_for(|| fs::read(&journal)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|record| {
+                    let items = record["ledger"]["items"].as_object().unwrap();
+                    let completed: Vec<_> = items
+                        .values()
+                        .filter(|item| item["phase"] == "completed")
+                        .collect();
+                    !completed.is_empty()
+                        && completed
+                            .iter()
+                            .all(|item| item["witness_released"] == true)
+                })),
+            "{action}: limpieza sin registrar"
+        );
+        if action == "organize" {
+            retry(manager).unwrap();
+            wait(manager, "completed");
+            assert!(stage_leftovers(&inner).is_empty());
+            assert_eq!(fs::read(inner.join("z.txt")).unwrap(), b"z.txt");
+        }
+    }
+}
+#[test]
+fn interrupted_witness_release_is_retried_idempotently() {
+    for point in ["WitnessUnlinked", "WitnessReleased"] {
+        let (temp, inner) = completed_after_crash("automation");
+        let root = temp.path();
+        crash(root, &root.join("out"), "reopen", point);
+        let core = test_core(root);
+        let manager = &core.transfers;
+        assert!(
+            wait_for(|| stage_leftovers(&inner).is_empty()),
+            "{point}: testigo sin liberar"
+        );
+        let job = wait(manager, "completed");
+        assert!(job["error"].is_null(), "{point}: {job}");
+        assert_eq!(
+            fs::read(published(&inner)).unwrap(),
+            b"the selected original"
+        );
+    }
+}
+#[test]
+fn foreign_or_replaced_entries_are_never_removed_by_the_release() {
+    use std::os::unix::fs::MetadataExt;
+    // A foreign file inside the stage: our link goes, the folder and file stay.
+    let (temp, inner) = completed_after_crash("automation");
+    let root = temp.path();
+    let stage = stage_leftovers(&inner).remove(0);
+    fs::write(stage.join("ajeno.txt"), b"de otra persona").unwrap();
+    let core = test_core(root);
+    let manager = &core.transfers;
+    wait(manager, "completed");
+    assert!(wait_for(|| list_error(manager).is_some()));
+    assert!(list_error(manager)
+        .unwrap()
+        .contains("Revisa la carpeta de recuperación"));
+    assert_eq!(
+        fs::read(stage.join("ajeno.txt")).unwrap(),
+        b"de otra persona"
+    );
+    assert_eq!(
+        fs::read(published(&inner)).unwrap(),
+        b"the selected original"
+    );
+    drop(core);
+
+    // The published name now holds another file: the witness is the only link to
+    // the published content, so it must stay.
+    let (temp, inner) = completed_after_crash("automation");
+    let root = temp.path();
+    let stage = stage_leftovers(&inner).remove(0);
+    let output = published(&inner);
+    fs::write(root.join("sustituto"), b"otro contenido").unwrap();
+    fs::rename(root.join("sustituto"), &output).unwrap();
+    let core = test_core(root);
+    let manager = &core.transfers;
+    wait(manager, "completed");
+    assert!(wait_for(|| list_error(manager).is_some()));
+    assert!(list_error(manager)
+        .unwrap()
+        .contains("ya no es el archivo publicado"));
+    let witness = stage.join(".tanatl-witness");
+    assert_eq!(fs::read(&witness).unwrap(), b"the selected original");
+    assert_eq!(fs::metadata(&witness).unwrap().nlink(), 1);
+}
+fn list_error(manager: &TransferManager) -> Option<String> {
+    super::tests::list(manager)
+        .into_iter()
+        .find(|job| job["id"] == "transfer-1")
+        .and_then(|job| job["error"].as_str().map(str::to_owned))
 }

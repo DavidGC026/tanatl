@@ -1340,12 +1340,12 @@ mod tests {
     #[test]
     fn music_tags_are_data_and_cannot_escape_the_destination() {
         let (_root, core, mut spec) = fixture();
+        if !crate::test_support::tools("automation::music_tags", &["ffmpeg", "ffprobe"]) {
+            return;
+        }
         let Some(ffmpeg) = gio::glib::find_program_in_path("ffmpeg") else {
             return;
         };
-        if gio::glib::find_program_in_path("ffprobe").is_none() {
-            return;
-        }
         let src = PathBuf::from(spec["sources"][0].as_str().unwrap());
         let destination = PathBuf::from(spec["destination"].as_str().unwrap());
         for (name, artist) in [("uno", "Artista"), ("dos", "../escape")] {

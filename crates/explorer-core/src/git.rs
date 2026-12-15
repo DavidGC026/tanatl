@@ -1,9 +1,14 @@
 //! Optional Git panel. Reading local references and updating a remote are distinct actions.
 mod trust;
-use crate::{local_command, ExplorerCore};
+use crate::{
+    local_command,
+    performance::{Budget, Priority},
+    ExplorerCore,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::Command,
     sync::{atomic::AtomicBool, Mutex},
@@ -82,7 +87,63 @@ fn command(path: &Path, args: &[&str], mode: Invocation) -> Command {
         ]);
     }
     cmd.args(args);
+    #[cfg(test)]
+    TEST_ENV.with_borrow(|vars| cmd.envs(vars.iter().cloned()));
     cmd
+}
+#[cfg(test)]
+thread_local! {
+    /// Variables for the Git processes started by this test thread: a local
+    /// SSH stand-in and trace output.
+    static TEST_ENV: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Settings for the local work of a remote operation: indexing a received
+/// pack, compressing one to send and writing the worktree. By default Git
+/// uses a thread per core and keeps up to 96 MiB of delta bases per thread,
+/// outside the performance budget, while these operations hold only a
+/// network slot. One CPU is left for interactive work, as admission does;
+/// the Light profile, or any profile under pressure, uses a single thread.
+fn local_limits(budget: &Budget) -> Vec<String> {
+    let threads = budget.cpu.saturating_sub(1).max(1);
+    let cache_mib = if threads == 1 { 32 } else { 64 };
+    [
+        format!("pack.threads={threads}"),
+        format!("index.threads={threads}"),
+        // The worktree is written under one local slot.
+        "checkout.workers=1".into(),
+        format!("core.deltaBaseCacheLimit={cache_mib}m"),
+        format!("pack.windowMemory={cache_mib}m"),
+        format!("pack.deltaCacheSize={cache_mib}m"),
+        "fetch.parallel=1".into(),
+    ]
+    .into_iter()
+    .flat_map(|setting| ["-c".to_owned(), setting])
+    .collect()
+}
+/// Runs a remote operation, or the local phase that follows it, within the
+/// budget's limits and at a lower CPU priority than navigation.
+fn bounded(
+    path: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    mode: Invocation,
+    budget: &Budget,
+) -> Result<Vec<u8>, String> {
+    let limits = local_limits(budget);
+    let all: Vec<&str> = limits
+        .iter()
+        .map(String::as_str)
+        .chain(args.iter().copied())
+        .collect();
+    let mut cmd = command(path, &all, mode);
+    // setpriority is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::nice(5)?;
+            Ok(())
+        });
+    }
+    finish(cmd, cancel, mode)
 }
 fn git(
     path: &Path,
@@ -90,7 +151,9 @@ fn git(
     cancel: &AtomicBool,
     mode: Invocation,
 ) -> Result<Vec<u8>, String> {
-    let mut cmd = command(path, args, mode);
+    finish(command(path, args, mode), cancel, mode)
+}
+fn finish(mut cmd: Command, cancel: &AtomicBool, mode: Invocation) -> Result<Vec<u8>, String> {
     let remote = matches!(mode, Invocation::Remote);
     let r = local_command::run(
         &mut cmd,
@@ -202,7 +265,16 @@ fn status(dir: &Path) -> Result<Value, String> {
     )?;
     use sha2::{Digest, Sha256};
     let mut fingerprint = Sha256::new();
-    fingerprint.update(&data);
+    // A fetch moves remote-tracking refs and with them the ahead/behind
+    // counts. The fingerprint covers what writes depend on (HEAD, branch,
+    // upstream, index and worktree), so a pull can check it after its fetch.
+    for record in data
+        .split(|b| *b == 0)
+        .filter(|r| !r.starts_with(b"# branch.ab "))
+    {
+        fingerprint.update(record);
+        fingerprint.update([0]);
+    }
     fingerprint.update(read(
         dir,
         &[
@@ -548,7 +620,8 @@ pub fn operate(
                             .into(),
                     );
                 }
-                git(
+                let budget = core.resources.budget();
+                bounded(
                     &dir,
                     &[
                         "-c",
@@ -556,13 +629,38 @@ pub fn operate(
                         "clone",
                         "--template=",
                         "--no-recurse-submodules",
+                        "--no-checkout",
                         "--",
                         url,
                         leaf,
                     ],
                     cancel,
                     Invocation::Remote,
+                    &budget,
                 )?;
+                // The download held a network slot only. Writing the files is
+                // local storage work and waits for a slot like any analysis.
+                // An empty repository, or a remote HEAD naming no branch, has
+                // nothing to write, as with a plain clone.
+                let target = dir.join(leaf);
+                if read(&target, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_ok() {
+                    let unfinished = |e: String| {
+                        format!("Se descargó el repositorio, pero no se extrajeron sus archivos: {e}. Elimina la carpeta «{leaf}» y vuelve a clonarlo")
+                    };
+                    let _permit = core
+                        .resources
+                        .acquire(Priority::Active, &[target.as_path()], Some(cancel))
+                        .map_err(unfinished)?;
+                    // With no index yet, checkout writes HEAD's tree.
+                    bounded(
+                        &target,
+                        &["-c", "core.hooksPath=/dev/null", "checkout", "-q"],
+                        cancel,
+                        Invocation::Local,
+                        &budget,
+                    )
+                    .map_err(unfinished)?;
+                }
             }
             return Ok(json!({"ok":1}));
         }
@@ -577,7 +675,6 @@ pub fn operate(
         {
             return Err("Cambió HEAD. Actualiza el panel".into());
         }
-        let mut remote = false;
         let args = match op {
             "stage" | "unstage" => {
                 let file = relative(text(opts, "file")?)?;
@@ -653,7 +750,6 @@ pub fn operate(
                 vec!["stash", "apply", id]
             }
             "fetch" | "pull" | "push" => {
-                remote = true;
                 let selected = name(text(opts, "remote")?)?;
                 if !lines(&dir, &["remote"])?.iter().any(|r| r == selected) {
                     return Err("Remoto desconocido".into());
@@ -669,97 +765,98 @@ pub fn operate(
                     return Err("Autoriza un remoto con una sola URL HTTPS o SSH sin credenciales integradas".into());
                 }
                 trust::require(core, &dir)?;
+                let budget = core.resources.budget();
                 if op == "fetch" {
-                    vec![
-                        "fetch",
-                        "--no-prune",
-                        "--no-recurse-submodules",
+                    bounded(
+                        &dir,
+                        &[
+                            "fetch",
+                            "--no-prune",
+                            "--no-recurse-submodules",
+                            "--",
+                            selected,
+                        ],
+                        cancel,
+                        Invocation::Remote,
+                        &budget,
+                    )?;
+                    return Ok(json!({"ok":1}));
+                }
+                let branch = name(text(&state, "branch")?)?;
+                if branch == "(detached)" || state["conflicts"] == true {
+                    return Err("Selecciona una rama local y resuelve los conflictos".into());
+                }
+                if op == "pull" {
+                    if state["dirty"] == true {
+                        return Err("Guarda los cambios antes de incorporar la rama remota".into());
+                    }
+                    bounded(
+                        &dir,
+                        &[
+                            "fetch",
+                            "--no-prune",
+                            "--no-tags",
+                            "--no-recurse-submodules",
+                            "--",
+                            selected,
+                            branch,
+                        ],
+                        cancel,
+                        Invocation::Remote,
+                        &budget,
+                    )?;
+                    let fetched = read(&dir, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
+                    let fetched = std::str::from_utf8(&fetched)
+                        .map_err(|e| e.to_string())?
+                        .trim_end();
+                    trust::require(core, &dir)?;
+                    if !oid(fetched) || status(&dir)?["review"] != state["review"] {
+                        return Err(
+                            "Cambió el repositorio durante fetch. Actualiza el panel".into()
+                        );
+                    }
+                    // Updating the worktree is local storage work.
+                    let _permit =
+                        core.resources
+                            .acquire(Priority::Active, &[dir.as_path()], Some(cancel))?;
+                    bounded(
+                        &dir,
+                        &[
+                            "merge",
+                            "--ff-only",
+                            "--no-autostash",
+                            "--no-overwrite-ignore",
+                            fetched,
+                        ],
+                        cancel,
+                        Invocation::Local,
+                        &budget,
+                    )?;
+                    return Ok(json!({"ok":1}));
+                }
+                let refspec = format!("HEAD:refs/heads/{branch}");
+                bounded(
+                    &dir,
+                    &[
+                        "push",
+                        "--no-force",
+                        "--no-mirror",
+                        "--no-follow-tags",
+                        "--recurse-submodules=no",
                         "--",
                         selected,
-                    ]
-                } else {
-                    let branch = name(text(&state, "branch")?)?;
-                    if branch == "(detached)" || state["conflicts"] == true {
-                        return Err("Selecciona una rama local y resuelve los conflictos".into());
-                    }
-                    if op == "pull" {
-                        if state["dirty"] == true {
-                            return Err(
-                                "Guarda los cambios antes de incorporar la rama remota".into()
-                            );
-                        }
-                        git(
-                            &dir,
-                            &[
-                                "fetch",
-                                "--no-prune",
-                                "--no-tags",
-                                "--no-recurse-submodules",
-                                "--",
-                                selected,
-                                branch,
-                            ],
-                            cancel,
-                            Invocation::Remote,
-                        )?;
-                        let fetched =
-                            read(&dir, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
-                        let fetched = std::str::from_utf8(&fetched)
-                            .map_err(|e| e.to_string())?
-                            .trim_end();
-                        trust::require(core, &dir)?;
-                        if !oid(fetched) || status(&dir)?["review"] != state["review"] {
-                            return Err(
-                                "Cambió el repositorio durante fetch. Actualiza el panel".into()
-                            );
-                        }
-                        git(
-                            &dir,
-                            &[
-                                "merge",
-                                "--ff-only",
-                                "--no-autostash",
-                                "--no-overwrite-ignore",
-                                fetched,
-                            ],
-                            cancel,
-                            Invocation::Local,
-                        )?;
-                        return Ok(json!({"ok":1}));
-                    } else {
-                        let refspec = format!("HEAD:refs/heads/{branch}");
-                        git(
-                            &dir,
-                            &[
-                                "push",
-                                "--no-force",
-                                "--no-mirror",
-                                "--no-follow-tags",
-                                "--recurse-submodules=no",
-                                "--",
-                                selected,
-                                &refspec,
-                            ],
-                            cancel,
-                            Invocation::Remote,
-                        )?;
-                        return Ok(json!({"ok":1}));
-                    }
-                }
+                        &refspec,
+                    ],
+                    cancel,
+                    Invocation::Remote,
+                    &budget,
+                )?;
+                return Ok(json!({"ok":1}));
             }
             _ => return Err("Operación Git no disponible".into()),
         };
         trust::require(core, &dir)?;
-        git(
-            &dir,
-            &args,
-            cancel,
-            if remote {
-                Invocation::Remote
-            } else {
-                Invocation::Local
-            },
-        )?;
+        git(&dir, &args, cancel, Invocation::Local)?;
         Ok(json!({"ok":1}))
     })();
     invalidate(core, &dir);
@@ -771,6 +868,7 @@ pub fn operate(
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
     fn command(dir: &Path, args: &[&str]) -> std::process::Output {
         Command::new("git")
             .current_dir(dir)
@@ -807,12 +905,89 @@ mod tests {
         (tmp, core, dir)
     }
     fn grant(core: &ExplorerCore, dir: &Path) {
+        let reviewed = set_trust(core, dir, &json!({"root":dir,"review":true})).unwrap();
         set_trust(
             core,
             dir,
-            &json!({"root":dir,"enabled":true,"confirmed":true}),
+            &json!({"root":dir,"enabled":true,"confirmed":true,"reviewed":reviewed["digest"]}),
         )
         .unwrap();
+    }
+    #[test]
+    fn authorizing_lists_hooks_and_programs_and_binds_to_that_listing() {
+        let (_temp, core, dir) = setup();
+        assert!(
+            command(&dir, &["config", "--local", "--unset", "core.hooksPath"])
+                .status
+                .success()
+        );
+        let hooks = dir.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(hooks.join("pre-commit"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(hooks.join("post-merge.sample"), "#!/bin/sh\n").unwrap();
+        fs::write(hooks.join("notas.txt"), "no ejecutable").unwrap();
+        for (k, v) in [
+            ("filter.lfs.clean", "programa-limpieza %f"),
+            ("credential.helper", "!ayudante-trampa"),
+            ("core.sshCommand", "ssh-trampa"),
+            ("diff.bin.textconv", "convertidor"),
+            ("alias.st", "status"),
+            ("includeIf.onbranch:main.path", "rama.config"),
+        ] {
+            assert!(command(&dir, &["config", "--local", k, v]).status.success());
+        }
+        let review = set_trust(&core, &dir, &json!({"root":dir,"review":true})).unwrap();
+        assert_eq!(review["hooks"], json!(["pre-commit"]));
+        let keys: Vec<_> = review["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["key"].as_str().unwrap().to_owned())
+            .collect();
+        for key in [
+            "filter.lfs.clean",
+            "credential.helper",
+            "core.sshcommand",
+            "diff.bin.textconv",
+        ] {
+            assert!(keys.iter().any(|k| k == key), "{key}: {keys:?}");
+        }
+        // Tanatl's own inspection options and harmless aliases are not listed.
+        assert!(
+            !keys
+                .iter()
+                .any(|k| k == "core.fsmonitor" || k == "alias.st"),
+            "{keys:?}"
+        );
+        assert_eq!(review["conditional"], true);
+        // Without the reviewed listing, or after it changes, nothing is granted.
+        assert!(set_trust(
+            &core,
+            &dir,
+            &json!({"root":dir,"enabled":true,"confirmed":true})
+        )
+        .is_err());
+        fs::write(hooks.join("post-checkout"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(
+            hooks.join("post-checkout"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let stale = set_trust(
+            &core,
+            &dir,
+            &json!({"root":dir,"enabled":true,"confirmed":true,"reviewed":review["digest"]}),
+        )
+        .unwrap_err();
+        assert!(stale.contains("cambiaron"), "{stale}");
+        assert!(!panel(&core, &dir, true).unwrap()["trusted"]
+            .as_bool()
+            .unwrap());
+        grant(&core, &dir);
+        assert!(panel(&core, &dir, true).unwrap()["trusted"]
+            .as_bool()
+            .unwrap());
     }
     fn op(core: &ExplorerCore, dir: &Path, action: &str, extras: Value) -> Result<Value, String> {
         let state = panel(core, dir, true)?;
@@ -821,6 +996,271 @@ mod tests {
             args[k] = v.clone();
         }
         operate(core, dir, &args, &AtomicBool::new(false))
+    }
+    /// Processes in a trace2 event file: argv and the configuration each one saw.
+    fn traced(file: &Path) -> Vec<(String, BTreeMap<String, String>)> {
+        let mut processes: BTreeMap<String, (String, BTreeMap<String, String>)> = BTreeMap::new();
+        for line in fs::read_to_string(file).unwrap().lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            let entry = processes
+                .entry(event["sid"].as_str().unwrap().to_owned())
+                .or_default();
+            match event["event"].as_str() {
+                Some("start") => {
+                    entry.0 = event["argv"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+                Some("def_param") => {
+                    entry.1.insert(
+                        event["param"].as_str().unwrap().to_owned(),
+                        event["value"].as_str().unwrap().to_owned(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        processes.into_values().collect()
+    }
+    /// Waits for `ready` while `task` runs; a task that ends first failed to wait.
+    fn wait_until<T: std::fmt::Debug>(
+        task: std::thread::ScopedJoinHandle<'_, T>,
+        mut ready: impl FnMut() -> bool,
+    ) -> std::thread::ScopedJoinHandle<'_, T> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !ready() {
+            if task.is_finished() {
+                panic!("terminó sin esperar: {:?}", task.join().unwrap());
+            }
+            assert!(Instant::now() < deadline, "tiempo agotado");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        task
+    }
+    /// A bare repository reached through a local SSH stand-in: clone, pull
+    /// and push run for real without a network. In the Light profile Git uses
+    /// one thread and bounded caches, and writing the worktree waits for the
+    /// local slot that any other analysis would need.
+    #[test]
+    fn remote_operations_keep_their_local_work_within_the_profile() {
+        const TEST: &str = "remote_operations_keep_their_local_work_within_the_profile";
+        if !crate::test_support::tools(TEST, &["git", "sh"]) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let ok = |dir: &Path, args: &[&str]| {
+            let out = command(dir, args);
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let identity = [
+            "-c",
+            "user.name=Autor",
+            "-c",
+            "user.email=autor@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let commit = |dir: &Path, message: &str| {
+            ok(dir, &[&identity[..], &["commit", "-qam", message]].concat());
+        };
+        ok(base, &["init", "-q", "--bare", "central.git"]);
+        let central = base.join("central.git");
+        ok(&central, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let author = base.join("autor");
+        fs::create_dir(&author).unwrap();
+        ok(&author, &["init", "-q", "-b", "main"]);
+        for i in 0..300 {
+            let lines: String = (0..200 + i).map(|n| format!("línea {n}\n")).collect();
+            fs::write(author.join(format!("f{i:03}.txt")), lines).unwrap();
+        }
+        ok(&author, &["add", "."]);
+        ok(
+            &author,
+            &[&identity[..], &["commit", "-qm", "uno"]].concat(),
+        );
+        for i in 0..300 {
+            let path = author.join(format!("f{i:03}.txt"));
+            fs::write(&path, fs::read_to_string(&path).unwrap() + "cambio\n").unwrap();
+        }
+        commit(&author, "dos");
+        // Deltas make the receiving side index and resolve them.
+        ok(&author, &["repack", "-adfq"]);
+        ok(&author, &["push", "-q", central.to_str().unwrap(), "main"]);
+
+        let ssh = base.join("ssh-local");
+        fs::write(
+            &ssh,
+            "#!/bin/sh\n# Runs the remote command here.\nexec sh -c \"$2\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let trace = base.join("traza.json");
+        let env = vec![
+            ("GIT_SSH_COMMAND".to_owned(), ssh.display().to_string()),
+            ("GIT_SSH_VARIANT".to_owned(), "simple".to_owned()),
+            ("GIT_TRACE2_EVENT".to_owned(), trace.display().to_string()),
+            (
+                "GIT_TRACE2_CONFIG_PARAMS".to_owned(),
+                "pack.threads,index.threads,checkout.workers,core.deltaBaseCacheLimit,pack.windowMemory".to_owned(),
+            ),
+        ];
+        let core = ExplorerCore::with_dirs(base.join("home"), base.join("cfg"), base.join("cache"))
+            .unwrap();
+        core.resources.configure(&json!({"performance":"light"}));
+        let budget = core.resources.budget();
+        assert_eq!(budget.cpu, 1);
+        let workspace = base.join("trabajo");
+        fs::create_dir(&workspace).unwrap();
+        let url = format!("yo@localhost:{}", central.display());
+        let clone = |folder: &str, cancel: &AtomicBool| {
+            TEST_ENV.set(env.clone());
+            operate(
+                &core,
+                &workspace,
+                &json!({"action":"clone","confirmed":true,"url":url,"folder":folder}),
+                cancel,
+            )
+        };
+        let waiting = || core.resources.describe(&workspace)["waiting"] == 1;
+
+        // Downloaded with a network slot; the files wait for the local one.
+        let target = workspace.join("copia");
+        let held = core.resources.acquire(Priority::Active, &[], None).unwrap();
+        std::thread::scope(|scope| {
+            let cloning = wait_until(
+                scope.spawn(|| clone("copia", &AtomicBool::new(false))),
+                waiting,
+            );
+            assert!(target.join(".git").is_dir());
+            assert!(!target.join("f000.txt").exists());
+            drop(held);
+            cloning.join().unwrap().unwrap();
+        });
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 301);
+        assert!(command(&target, &["status", "--porcelain"])
+            .stdout
+            .is_empty());
+
+        // Cancelled while waiting: nothing is written and the user is told.
+        let held = core.resources.acquire(Priority::Active, &[], None).unwrap();
+        let cancel = AtomicBool::new(false);
+        let cancelled = std::thread::scope(|scope| {
+            let cloning = wait_until(scope.spawn(|| clone("cancelada", &cancel)), waiting);
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            cloning.join().unwrap()
+        });
+        drop(held);
+        let error = cancelled.unwrap_err();
+        assert!(error.contains("no se extrajeron sus archivos"), "{error}");
+        assert!(!workspace.join("cancelada/f000.txt").exists());
+
+        // Pull: the fast-forward that rewrites files waits for the local slot.
+        for (k, v) in [
+            ("user.name", "Tanatl QA"),
+            ("user.email", "qa@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            ok(&target, &["config", "--local", k, v]);
+        }
+        grant(&core, &target);
+        fs::write(author.join("f000.txt"), "versión nueva\n").unwrap();
+        commit(&author, "tres");
+        ok(&author, &["push", "-q", central.to_str().unwrap(), "main"]);
+        let held = core.resources.acquire(Priority::Active, &[], None).unwrap();
+        std::thread::scope(|scope| {
+            let pulling = scope.spawn(|| {
+                TEST_ENV.set(env.clone());
+                op(&core, &target, "pull", json!({"remote":"origin"}))
+            });
+            let pulling = wait_until(pulling, || core.resources.describe(&target)["waiting"] == 1);
+            assert_ne!(
+                fs::read_to_string(target.join("f000.txt")).unwrap(),
+                "versión nueva\n"
+            );
+            drop(held);
+            pulling.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            fs::read_to_string(target.join("f000.txt")).unwrap(),
+            "versión nueva\n"
+        );
+
+        // Push compresses what it sends within the same limits.
+        fs::write(target.join("nuevo.txt"), "desde la copia\n").unwrap();
+        ok(&target, &["add", "nuevo.txt"]);
+        ok(&target, &["commit", "-qm", "cuatro"]);
+        TEST_ENV.set(env.clone());
+        op(&core, &target, "push", json!({"remote":"origin"})).unwrap();
+        TEST_ENV.set(Vec::new());
+        let pushed = command(&central, &["log", "-1", "--format=%s", "main"]).stdout;
+        assert_eq!(String::from_utf8_lossy(&pushed).trim(), "cuatro");
+
+        // Every local Git process saw the Light profile's limits. The remote
+        // side (the stand-in server) runs with its own configuration.
+        let processes = traced(&trace);
+        let with = |name: &str| {
+            processes
+                .iter()
+                .filter(|(argv, params)| argv.contains(name) && !params.is_empty())
+                .collect::<Vec<_>>()
+        };
+        for name in ["index-pack", " checkout", "merge", "pack-objects"] {
+            let seen = with(name);
+            assert!(!seen.is_empty(), "{name}: {processes:?}");
+            for (argv, params) in seen {
+                assert_eq!(
+                    params.get("pack.threads").map(String::as_str),
+                    Some("1"),
+                    "{argv}"
+                );
+                assert_eq!(
+                    params.get("checkout.workers").map(String::as_str),
+                    Some("1"),
+                    "{argv}"
+                );
+                assert_eq!(
+                    params.get("core.deltabasecachelimit").map(String::as_str),
+                    Some("32m"),
+                    "{argv}"
+                );
+                assert_eq!(
+                    params.get("pack.windowmemory").map(String::as_str),
+                    Some("32m"),
+                    "{argv}"
+                );
+            }
+        }
+
+        // And ran at a lower CPU priority than the explorer.
+        let nice = |stat: &str| -> i32 {
+            stat.rsplit_once(") ")
+                .unwrap()
+                .1
+                .split(' ')
+                .nth(16)
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let own = nice(&fs::read_to_string("/proc/self/stat").unwrap());
+        let child = bounded(
+            &target,
+            &["-c", "alias.prioridad=!cat /proc/self/stat", "prioridad"],
+            &AtomicBool::new(false),
+            Invocation::Local,
+            &budget,
+        )
+        .unwrap();
+        assert_eq!(nice(&String::from_utf8_lossy(&child)), (own + 5).min(19));
     }
     #[test]
     fn trust_is_explicit_session_bound_and_sensitive_to_configuration_changes() {
@@ -872,6 +1312,117 @@ mod tests {
         let moved = temp.path().join(std::ffi::OsStr::from_bytes(b"repo-\xff"));
         fs::rename(&dir, &moved).unwrap();
         assert!(panel(&core, &moved, true).unwrap_err().contains("UTF-8"));
+    }
+
+    // H2 (auditoría 2026-12-07): sin autorización, ninguna ruta del panel puede
+    // ejecutar programas configurados por el repositorio.
+    #[test]
+    fn untrusted_inspection_never_runs_repository_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let (temp, core, dir) = setup();
+        let marks = temp.path().join("marks");
+        fs::create_dir(&marks).unwrap();
+        fs::write(dir.join("tracked.txt"), "uno\n").unwrap();
+        fs::write(dir.join("staged.txt"), "dos\n").unwrap();
+        assert!(command(&dir, &["add", "tracked.txt"]).status.success());
+        assert!(command(&dir, &["commit", "-qm", "inicial"])
+            .status
+            .success());
+        assert!(command(&dir, &["add", "staged.txt"]).status.success());
+        let head = String::from_utf8(command(&dir, &["rev-parse", "HEAD"]).stdout).unwrap();
+        let head = head.trim();
+        let trap = |name: &str| {
+            let script = temp.path().join(format!("trap-{name}"));
+            fs::write(
+                &script,
+                format!("#!/bin/sh\ntouch '{}'\ncat\n", marks.join(name).display()),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            script.display().to_string()
+        };
+        let custom_hooks = temp.path().join("custom-hooks");
+        for hooks in [dir.join(".git/hooks"), custom_hooks.clone()] {
+            fs::create_dir_all(&hooks).unwrap();
+            for hook in [
+                "pre-commit",
+                "post-checkout",
+                "post-index-change",
+                "reference-transaction",
+                "fsmonitor-watchman",
+                "pre-auto-gc",
+                "post-rewrite",
+            ] {
+                fs::copy(trap(&format!("hook-{hook}")), hooks.join(hook)).unwrap();
+            }
+        }
+        let hooks_path = custom_hooks.display().to_string();
+        let credential = format!("!{}", trap("credential"));
+        for (key, value) in [
+            ("core.hooksPath", hooks_path.as_str()),
+            ("core.fsmonitor", &trap("fsmonitor")),
+            ("filter.trap.clean", &trap("clean")),
+            ("filter.trap.smudge", &trap("smudge")),
+            ("filter.trap.process", &trap("process")),
+            ("diff.trap.textconv", &trap("textconv")),
+            ("diff.trap.command", &trap("diff-command")),
+            ("diff.external", &trap("diff-external")),
+            ("core.pager", &trap("pager")),
+            ("pager.log", &trap("pager-log")),
+            ("gpg.program", &trap("gpg")),
+            ("gpg.ssh.program", &trap("gpg-ssh")),
+            ("log.showSignature", "true"),
+            ("core.alternateRefsCommand", &trap("alternate-refs")),
+            ("core.sshCommand", &trap("ssh")),
+            ("credential.helper", credential.as_str()),
+            ("core.editor", &trap("editor")),
+            ("sequence.editor", &trap("sequence-editor")),
+        ] {
+            assert!(command(&dir, &["config", "--local", key, value])
+                .status
+                .success());
+        }
+        fs::write(dir.join(".gitattributes"), "* filter=trap diff=trap\n").unwrap();
+        // Same size: Git must hash the file (through the filter) to compare it.
+        fs::write(dir.join("tracked.txt"), "UNO\n").unwrap();
+        fs::write(dir.join("untracked.txt"), "nuevo\n").unwrap();
+
+        assert!(!trust::granted(&core, &dir));
+        let state = panel(&core, &dir, true).unwrap();
+        assert_eq!(state["trusted"], false);
+        assert_eq!(state["commits"].as_array().unwrap().len(), 1);
+        assert!(short_status(&core, &dir).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("inspección de referencias"));
+        for view in [
+            json!({"view":"visual","file":"tracked.txt"}),
+            json!({"view":"commit","oid":head}),
+            json!({"view":"staged","file":"staged.txt"}),
+            json!({"view":"commitDiff","oid":head,"file":"tracked.txt"}),
+        ] {
+            detail(&core, &dir, &view).unwrap();
+        }
+        assert!(detail(&core, &dir, &json!({"view":"diff","file":"tracked.txt"})).is_err());
+        assert!(op(
+            &core,
+            &dir,
+            "stage",
+            json!({"file":"tracked.txt","kind":"tracked","xy":".M"})
+        )
+        .is_err());
+        let ran: Vec<_> = fs::read_dir(&marks)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(ran.is_empty(), "programas ejecutados: {ran:?}");
+
+        // The traps are live: an ordinary `git status` runs the configured filter
+        // (the long-running `process` driver takes precedence over `clean`).
+        command(&dir, &["status", "--porcelain"]);
+        assert!(["process", "clean", "fsmonitor"]
+            .iter()
+            .any(|mark| marks.join(mark).exists()));
     }
 
     #[test]

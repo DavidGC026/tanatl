@@ -46,8 +46,16 @@ export async function show(ctx,folder,refresh=false) {
   }else{
     ctx.status('Puedes consultar las referencias y el historial. Autorizar el repositorio habilita las comprobaciones del árbol de trabajo y las operaciones Git. Git puede ejecutar filtros y programas de la configuración del repositorio.');
     ctx.action('Confiar durante esta sesión',async()=>{
-      if(!await uiConfirm('¿Autorizar la configuración Git de '+root+' durante esta sesión? Las operaciones confirmadas pueden ejecutar hooks, filtros y gestores de credenciales.',{title:'Confianza del repositorio'}))return;
-      await query('gitTrust',root,{root,enabled:true,confirmed:true});
+      // The user authorizes exactly what is listed here; a change afterwards needs a new review.
+      const review=await query('gitTrust',root,{root,review:true});
+      if(!active())return;
+      const lines=[];
+      if(review.hooks.length)lines.push('Hooks ejecutables en '+review.hooksDir+':\n'+review.hooks.slice(0,12).map(h=>'• '+h).join('\n')+(review.hooks.length>12?'\n…':''));
+      if(review.programs.length)lines.push('Programas de la configuración:\n'+review.programs.slice(0,12).map(p=>'• '+p.key+' = '+p.value+' ('+p.scope+')').join('\n')+(review.programs.length>12?'\n…':''));
+      if(!lines.length)lines.push('No se encontraron hooks ejecutables ni programas configurados.');
+      if(review.conditional)lines.push('La configuración incluye archivos condicionales (includeIf). Si cambian al cambiar de rama, la autorización se retira y tendrás que revisarla de nuevo.');
+      if(!await uiConfirm('¿Autorizar la configuración Git de '+root+' durante esta sesión? Las operaciones confirmadas podrán ejecutar:\n\n'+lines.join('\n\n'),{title:'Confianza del repositorio'}))return;
+      await query('gitTrust',root,{root,enabled:true,confirmed:true,reviewed:review.digest});
       if(active())await reload();
     });
   }

@@ -3,7 +3,11 @@ use super::{read, root, ExplorerCore};
 use crate::transfers::journal::{folder, Identity};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone)]
 pub(super) struct Grant {
@@ -81,14 +85,122 @@ pub(super) fn require(core: &ExplorerCore, dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Configuration keys whose value Git may run as a program.
+fn program(key: &str, value: &str) -> bool {
+    let first = key.split('.').next().unwrap_or_default();
+    let last = key.rsplit('.').next().unwrap_or_default();
+    match first {
+        "filter" => matches!(last, "clean" | "smudge" | "process"),
+        "diff" => matches!(last, "command" | "textconv"),
+        "merge" => last == "driver",
+        "credential" => last == "helper",
+        "gpg" => last == "program",
+        "alias" => value.starts_with('!'),
+        "pager" => true,
+        "remote" => matches!(last, "uploadpack" | "receivepack" | "vcs"),
+        "sequence" => last == "editor",
+        "uploadpack" => last == "packobjectshook",
+        "core" => match last {
+            "fsmonitor" => !matches!(value, "" | "false" | "0" | "no" | "off"),
+            other => matches!(
+                other,
+                "sshcommand"
+                    | "hookspath"
+                    | "pager"
+                    | "editor"
+                    | "askpass"
+                    | "gitproxy"
+                    | "alternaterefscommand"
+            ),
+        },
+        _ => false,
+    }
+}
+
+/// What authorizing would let Git run: executable hooks and configured
+/// programs. Confirming requires the `digest` of exactly this listing.
+fn review(dir: &Path) -> Result<Value, String> {
+    let listing = read(
+        dir,
+        &["config", "--null", "--show-scope", "--includes", "--list"],
+    )
+    .map_err(|_| "No se pudo comprobar la configuración efectiva del repositorio")?;
+    let mut programs = Vec::new();
+    let mut conditional = false;
+    let mut hooks_path = None;
+    let mut fields = listing.split(|b| *b == 0);
+    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
+        // `command`: the options Tanatl itself passes to inspect safely.
+        if scope == b"command" {
+            continue;
+        }
+        let entry = String::from_utf8_lossy(entry);
+        let (key, value) = entry.split_once('\n').unwrap_or((&entry, ""));
+        let key = key.to_ascii_lowercase();
+        conditional |= key.starts_with("includeif.");
+        if key == "core.hookspath" {
+            hooks_path = Some(PathBuf::from(value));
+        }
+        if program(&key, value) {
+            programs.push(json!({"scope":String::from_utf8_lossy(scope),"key":key,"value":value}));
+        }
+    }
+    let hooks_dir = match hooks_path {
+        Some(path) => path,
+        None => {
+            let common = read(dir, &["rev-parse", "--git-common-dir"])?;
+            PathBuf::from(String::from_utf8_lossy(&common).trim()).join("hooks")
+        }
+    };
+    let hooks_dir = dir.join(hooks_dir);
+    let mut hooks: Vec<String> = fs::read_dir(&hooks_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.ends_with(".sample"))
+        .collect();
+    hooks.sort();
+    let mut digest = Sha256::new();
+    digest.update(&listing);
+    digest.update(hooks_dir.as_os_str().as_encoded_bytes());
+    for hook in &hooks {
+        digest.update([0]);
+        digest.update(hook.as_bytes());
+    }
+    let digest: String = digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    hooks.truncate(64);
+    programs.truncate(64);
+    Ok(
+        json!({"ok":1,"hooks":hooks,"hooksDir":hooks_dir,"programs":programs,
+        "conditional":conditional,"digest":digest}),
+    )
+}
+
 pub(crate) fn set(core: &ExplorerCore, folder: &Path, options: &Value) -> Result<Value, String> {
     super::require_enabled(core)?;
     let dir = root(folder)?.ok_or("Repositorio no disponible")?;
     if options["root"].as_str().map(Path::new) != Some(dir.as_path()) {
         return Err("Cambió la raíz del repositorio".into());
     }
+    if options["review"] == true {
+        return review(&dir);
+    }
     match options["enabled"].as_bool() {
         Some(true) if options["confirmed"] == true => {
+            // The user confirmed a listing: it must still be the current one.
+            if options["reviewed"].as_str() != review(&dir)?["digest"].as_str() {
+                return Err("Los hooks o la configuración Git cambiaron después de revisarlos. Vuelve a revisarlos antes de autorizar.".into());
+            }
             let grant = Grant::current(&dir)?;
             let mut grants = core.git.grants.lock().unwrap();
             if grants.len() >= 32 && !grants.contains_key(&dir) {

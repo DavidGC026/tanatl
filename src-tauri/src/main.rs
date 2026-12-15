@@ -146,6 +146,9 @@ async fn backend_call(
     if !args.is_array() || !calls_allowed(window.label(), &method, &args) {
         return Err("Comando no permitido en esta ventana o argumentos inválidos".into());
     }
+    if method == "appInfo" {
+        return Ok(app_info());
+    }
     if method == "resourcePolicy" {
         let core = runtime.core.clone();
         let windows = window
@@ -330,68 +333,77 @@ async fn backend_call(
                 } else {
                     Priority::Active
                 };
-            let result = core
-                .resources
-                .acquire(priority, &paths, Some(&run.cancel))
-                .and_then(|_permit| {
-                    run.running();
-                    if mode == "connectionMount" {
-                        explorer_core::connections::profile_task(
-                            &core,
-                            "connectionMount",
-                            &git_options,
-                            Some(run.cancel.clone()),
-                        )
-                    } else if mode == "tailnet" {
-                        explorer_core::connections::task(&core, &git_options, &run.cancel)
-                    } else if mode == "gitOperation" {
-                        explorer_core::git::operate(&core, &root, &git_options, &run.cancel)
-                    } else if let Some(spec) = rule.as_ref() {
-                        explorer_core::automation::simulate(
-                            &core,
-                            spec,
-                            &run.cancel,
-                            |scanned, matched| run.count_progress(scanned as u64, matched as u64),
-                        )
-                    } else if index_tool {
-                        explorer_core::intelligence::run(
-                            &core,
-                            &mode,
-                            &root,
-                            &git_options,
-                            &run.cancel,
-                            |scanned, indexed| run.count_progress(scanned as u64, indexed as u64),
-                        )
-                    } else if mode.starts_with("index") {
-                        explorer_core::folder_index::run_with_progress(
-                            &core,
-                            &mode,
-                            &root,
-                            other.as_deref().unwrap_or_default(),
-                            &run.cancel,
-                            |directories, changes| {
-                                run.count_progress(directories as u64, changes as u64)
-                            },
-                        )
-                    } else if mode == "visualCompare" {
-                        let right = other.as_deref().ok_or("Selecciona dos archivos")?;
-                        explorer_core::visual_compare::run(
-                            &root,
-                            Path::new(right),
-                            core.resources.budget().preview_side,
-                            page,
-                            &run.cancel,
-                        )
-                    } else {
-                        explorer_core::analysis::run_with_progress(
-                            &mode,
-                            &root,
-                            other.as_deref().map(Path::new),
-                            &run.cancel,
-                            |done, total| run.hash_progress(done, total),
-                        )
-                    }
-                });
+            // Waiting for a remote peer uses the network budget, not a local slot.
+            let remote_wait = matches!(mode.as_str(), "tailnet" | "connectionMount")
+                || (mode == "gitOperation"
+                    && matches!(
+                        git_options["action"].as_str(),
+                        Some("fetch" | "pull" | "push" | "clone")
+                    ));
+            let permit = if remote_wait {
+                core.resources.acquire_network(&paths, Some(&run.cancel))
+            } else {
+                core.resources.acquire(priority, &paths, Some(&run.cancel))
+            };
+            let result = permit.and_then(|_permit| {
+                run.running();
+                if mode == "connectionMount" {
+                    explorer_core::connections::profile_task(
+                        &core,
+                        "connectionMount",
+                        &git_options,
+                        Some(run.cancel.clone()),
+                    )
+                } else if mode == "tailnet" {
+                    explorer_core::connections::task(&core, &git_options, &run.cancel)
+                } else if mode == "gitOperation" {
+                    explorer_core::git::operate(&core, &root, &git_options, &run.cancel)
+                } else if let Some(spec) = rule.as_ref() {
+                    explorer_core::automation::simulate(
+                        &core,
+                        spec,
+                        &run.cancel,
+                        |scanned, matched| run.count_progress(scanned as u64, matched as u64),
+                    )
+                } else if index_tool {
+                    explorer_core::intelligence::run(
+                        &core,
+                        &mode,
+                        &root,
+                        &git_options,
+                        &run.cancel,
+                        |scanned, indexed| run.count_progress(scanned as u64, indexed as u64),
+                    )
+                } else if mode.starts_with("index") {
+                    explorer_core::folder_index::run_with_progress(
+                        &core,
+                        &mode,
+                        &root,
+                        other.as_deref().unwrap_or_default(),
+                        &run.cancel,
+                        |directories, changes| {
+                            run.count_progress(directories as u64, changes as u64)
+                        },
+                    )
+                } else if mode == "visualCompare" {
+                    let right = other.as_deref().ok_or("Selecciona dos archivos")?;
+                    explorer_core::visual_compare::run(
+                        &root,
+                        Path::new(right),
+                        core.resources.budget().preview_side,
+                        page,
+                        &run.cancel,
+                    )
+                } else {
+                    explorer_core::analysis::run_with_progress(
+                        &mode,
+                        &root,
+                        other.as_deref().map(Path::new),
+                        &run.cancel,
+                        |done, total| run.hash_progress(done, total),
+                    )
+                }
+            });
             let cancelled = result.is_err() && run.cancel.load(Ordering::Relaxed);
             let detail = result
                 .as_ref()
@@ -640,6 +652,17 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Version and build identity for diagnostics and bug reports.
+fn app_info() -> Value {
+    json!({
+        "ok": 1,
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("TANATL_COMMIT"),
+        "core": explorer_core::VERSION,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+    })
+}
+
 fn local_navigation(url: &url::Url) -> bool {
     let host = url.host_str();
     let scheme = url.scheme();
@@ -654,6 +677,27 @@ fn main() {
     // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
     // ventana con su lanzador sin importar cómo se haya llamado el binario.
     gtk::glib::set_prgname(Some("com.dvguzman.tanatl"));
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        let info = app_info();
+        println!(
+            "Tanatl {} ({}, núcleo {}, {})",
+            info["version"].as_str().unwrap_or(""),
+            info["commit"].as_str().unwrap_or(""),
+            info["core"].as_str().unwrap_or(""),
+            info["profile"].as_str().unwrap_or("")
+        );
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--mount-network-at-login"))
+    {
+        // Lightweight core: it never takes the transfer journal of the windows.
+        match ExplorerCore::for_network_login().and_then(|core| core.mount_network_at_login()) {
+            Ok(()) => (),
+            Err(e) => eprintln!("Tanatl: {e}"),
+        }
+        return;
+    }
     let core = {
         #[cfg(any(debug_assertions, feature = "qa"))]
         if let Ok(root) = std::env::var("FLUENT_SMOKE_ROOT") {
@@ -666,14 +710,6 @@ fn main() {
         ExplorerCore::new()
     }
     .expect("No se pudieron preparar las carpetas de Tanatl");
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--mount-network-at-login"))
-    {
-        if let Err(e) = core.mount_network_at_login() {
-            eprintln!("Tanatl: {e}");
-        }
-        return;
-    }
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
         videos: video::Videos::default(),

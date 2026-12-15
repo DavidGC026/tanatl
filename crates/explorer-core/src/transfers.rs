@@ -29,10 +29,12 @@ pub(crate) struct TransferManager {
     shared: Arc<Shared>,
 }
 struct Shared {
-    lease: Option<fs::File>,
-    unavailable: bool,
+    lease: Mutex<Lease>,
+    // True while another process owns the journal, or permanently for a detached queue.
+    unavailable: AtomicBool,
+    detached: bool,
     busy_io: Arc<AtomicBool>,
-    recovery_errors: Vec<String>,
+    recovery_errors: Mutex<Vec<String>>,
     journal: Option<PathBuf>,
     history: Arc<crate::history::History>,
     queue: Mutex<Queue>,
@@ -43,6 +45,18 @@ struct Shared {
 struct Queue {
     jobs: VecDeque<Arc<Job>>,
 }
+/// Exclusive ownership of the journal directory (an `flock` on its descriptor).
+enum Lease {
+    /// Temporary queue (tests) or a detached process without a journal.
+    None,
+    Held(fs::File),
+    /// Another process owns it; the descriptor is kept to retry the lock later.
+    Waiting(fs::File),
+}
+/// Jobs read from a journal, the next free identifier and per-entry errors.
+type Restored = (VecDeque<Arc<Job>>, u64, Vec<String>);
+const BUSY_JOURNAL: &str = "Otra instancia tiene abierto el diario de transferencias";
+const DETACHED_JOURNAL: &str = "Este proceso no administra transferencias";
 struct Job {
     journal: Option<PathBuf>,
     suspended: AtomicBool,
@@ -63,6 +77,9 @@ struct JobData {
     ledger: Option<Ledger>,
     #[serde(skip)]
     recovering: bool,
+    // Completed items restored from the journal may still own a witness link.
+    #[serde(skip)]
+    cleanup: bool,
     #[serde(skip)]
     journal_status: Phase,
     id: String,
@@ -84,6 +101,9 @@ struct JobData {
     speed_bytes_per_second: f64,
     eta_seconds: Option<u64>,
     error: Option<String>,
+    /// Shown without failing the job, e.g. when it cannot resume by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
     conflict: Option<Value>,
     results: Vec<Value>,
     #[serde(skip)]
@@ -113,6 +133,183 @@ impl TransferManager {
         Self::open(history, None).expect("Cola temporal")
     }
 
+    /// Reads every saved job of a journal whose lease this process already holds.
+    fn restore_jobs(
+        history: &Arc<crate::history::History>,
+        journal: &Option<PathBuf>,
+    ) -> Result<Restored, String> {
+        let dir = journal.as_ref().ok_or("Sin diario de transferencias")?;
+        let mut jobs = VecDeque::new();
+        let mut next = 1;
+        let mut recovery_errors = Vec::new();
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Some(partial) = id
+                .strip_prefix("transfer-")
+                .and_then(|n| n.strip_suffix("-partial"))
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                next = next.max(partial.saturating_add(1));
+                continue;
+            }
+            let Some(number) = id
+                .strip_prefix("transfer-")
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if path.extension() != Some("json".as_ref()) {
+                continue;
+            }
+            let restore = || -> Result<Arc<Job>, String> {
+                let record = journal::load(dir, id).map_err(|e| e.to_string())?;
+                let sources = record["sources"]
+                    .as_array()
+                    .ok_or("Registro de transferencia inválido")?
+                    .iter()
+                    .map(absolute_path)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if sources.is_empty() {
+                    return Err("Registro vacío".into());
+                }
+                if !matches!(record["action"].as_str(), Some("copy" | "move"))
+                    || sources.len() > MAX_SOURCES
+                    || sources.iter().collect::<BTreeSet<_>>().len() != sources.len()
+                {
+                    return Err("Operación o selección inválida en el diario".into());
+                }
+                let destination = absolute_path(&record["destination"])?;
+                let network = record
+                    .get("networkMount")
+                    .filter(|v| !v.is_null())
+                    .map(absolute_path)
+                    .transpose()?;
+                let job = Self::make_job(
+                    history.clone(),
+                    journal.clone(),
+                    id.to_string(),
+                    sources,
+                    destination,
+                    network,
+                    record["action"] == "move",
+                    record["mountIdentity"].as_str().unwrap_or("").to_string(),
+                );
+                {
+                    let mut data = job.data.lock().unwrap();
+                    data.recovering = true;
+                    data.rate_kib = record["rateKib"].as_u64().unwrap_or(0).min(1048576);
+                    data.ledger = match record.get("version") {
+                        Some(v) if v == 2 || v == 3 || v == 4 => {
+                            let ledger: Option<Ledger> =
+                                serde_json::from_value(record["ledger"].clone())
+                                    .map_err(|e| format!("Diario inválido: {e}"))?;
+                            let valid = match (&ledger, v.as_u64()) {
+                                (Some(l), Some(4)) => {
+                                    l.rule.is_some()
+                                        && record["action"] == "copy"
+                                        && !l.edits.is_empty()
+                                        && l.items.keys().eq(l.edits.keys())
+                                        && l.items.values().all(|item| item.subdirectory.is_none())
+                                }
+                                (Some(l), Some(3)) => {
+                                    l.edits.is_empty()
+                                        && !l.folders.is_empty()
+                                        && l.rule.is_some()
+                                        && record["action"] == "move"
+                                        && l.items.values().all(|item| item.subdirectory.is_some())
+                                }
+                                (Some(l), Some(2)) => {
+                                    l.edits.is_empty()
+                                        && l.folders.is_empty()
+                                        && l.items.values().all(|item| item.subdirectory.is_none())
+                                }
+                                (None, Some(2)) => true,
+                                _ => false,
+                            };
+                            if !valid {
+                                return Err("La versión del diario no corresponde a las operaciones registradas".into());
+                            }
+                            ledger
+                        }
+                        None | Some(Value::Number(_))
+                            if record["version"].is_null() || record["version"] == 1 =>
+                        {
+                            None
+                        }
+                        _ => return Err("Versión de diario desconocida".into()),
+                    };
+                    data.rule_name = data
+                        .ledger
+                        .as_ref()
+                        .and_then(|l| l.rule.as_ref())
+                        .map(|r| r.name.clone());
+                    let finished =
+                        record["finished"] == true
+                            && data.ledger.as_ref().is_some_and(|l| {
+                                data.sources.iter().all(|p| l.items.contains_key(p))
+                            })
+                            && data.ledger.as_ref().is_some_and(|l| {
+                                l.items.values().all(|v| v.phase == Phase::Completed)
+                            });
+                    let review = data
+                        .ledger
+                        .as_ref()
+                        .is_none_or(|l| data.sources.iter().any(|p| !l.items.contains_key(p)))
+                        || record["status"] == "needsIntervention";
+                    data.state = if finished {
+                        "completed"
+                    } else if review {
+                        "review"
+                    } else {
+                        "saved"
+                    };
+                    data.phase = data.state;
+                    data.can_cancel = false;
+                    data.can_retry = !finished && !review;
+                    data.journal_status = if review {
+                        Phase::NeedsIntervention
+                    } else {
+                        Phase::Interrupted
+                    };
+                    data.cleanup = !review
+                        && data
+                            .ledger
+                            .as_ref()
+                            .is_some_and(|l| l.items.values().any(|i| i.witness_pending()));
+                    if review {
+                        data.error = Some(record["error"].as_str().unwrap_or("La identidad o la fase no permiten reanudar. Revisa el origen, el destino y los temporales antes de iniciar una operación nueva.").into());
+                    }
+                    if finished && (record["version"] == 3 || record["version"] == 4) {
+                        data.results = data
+                            .ledger
+                            .as_ref()
+                            .unwrap()
+                            .items
+                            .values()
+                            .filter_map(|item| item.outcome.clone())
+                            .collect();
+                        data.completed = data.sources.iter().cloned().collect();
+                        data.files_done = data.results.len() as u64;
+                        data.files_total = data.files_done;
+                        if let Err(error) = job.history(&data, "completed") {
+                            data.error = Some(error);
+                        }
+                    }
+                }
+                Ok(job)
+            };
+            match restore() {
+                Ok(job) => jobs.push_back(job),
+                Err(error) => recovery_errors.push(format!("{id}: {error}")),
+            }
+            next = next.max(number.saturating_add(1));
+        }
+        Ok((jobs, next, recovery_errors))
+    }
+
     pub(crate) fn open(
         history: Arc<crate::history::History>,
         journal: Option<PathBuf>,
@@ -120,8 +317,7 @@ impl TransferManager {
         let mut jobs = VecDeque::new();
         let mut next = 1;
         let mut recovery_errors = Vec::new();
-        let mut lease = None;
-        let mut unavailable = false;
+        let mut lease = Lease::None;
         if let Some(dir) = &journal {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             if let Some(parent) = dir.parent() {
@@ -131,11 +327,10 @@ impl TransferManager {
             }
             let fd = crate::search::open_directory(dir).map_err(|e| e.to_string())?;
             match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => lease = Some(fd),
+                Ok(()) => lease = Lease::Held(fd),
                 Err(rustix::io::Errno::WOULDBLOCK) => {
-                    unavailable = true;
-                    recovery_errors
-                        .push("Otra instancia tiene abierto el diario de transferencias".into());
+                    lease = Lease::Waiting(fd);
+                    recovery_errors.push(BUSY_JOURNAL.into());
                 }
                 Err(e) => {
                     return Err(format!(
@@ -144,177 +339,19 @@ impl TransferManager {
                 }
             }
         }
-        if let Some(dir) = journal.as_ref().filter(|_| !unavailable) {
-            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let path = entry.map_err(|e| e.to_string())?.path();
-                let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                if let Some(partial) = id
-                    .strip_prefix("transfer-")
-                    .and_then(|n| n.strip_suffix("-partial"))
-                    .and_then(|n| n.parse::<u64>().ok())
-                {
-                    next = next.max(partial.saturating_add(1));
-                    continue;
-                }
-                let Some(number) = id
-                    .strip_prefix("transfer-")
-                    .and_then(|s| s.parse::<u64>().ok())
-                else {
-                    continue;
-                };
-                if path.extension() != Some("json".as_ref()) {
-                    continue;
-                }
-                let restore = || -> Result<Arc<Job>, String> {
-                    let record = journal::load(dir, id).map_err(|e| e.to_string())?;
-                    let sources = record["sources"]
-                        .as_array()
-                        .ok_or("Registro de transferencia inválido")?
-                        .iter()
-                        .map(absolute_path)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if sources.is_empty() {
-                        return Err("Registro vacío".into());
-                    }
-                    if !matches!(record["action"].as_str(), Some("copy" | "move"))
-                        || sources.len() > MAX_SOURCES
-                        || sources.iter().collect::<BTreeSet<_>>().len() != sources.len()
-                    {
-                        return Err("Operación o selección inválida en el diario".into());
-                    }
-                    let destination = absolute_path(&record["destination"])?;
-                    let network = record
-                        .get("networkMount")
-                        .filter(|v| !v.is_null())
-                        .map(absolute_path)
-                        .transpose()?;
-                    let job = Self::make_job(
-                        history.clone(),
-                        journal.clone(),
-                        id.to_string(),
-                        sources,
-                        destination,
-                        network,
-                        record["action"] == "move",
-                        record["mountIdentity"].as_str().unwrap_or("").to_string(),
-                    );
-                    {
-                        let mut data = job.data.lock().unwrap();
-                        data.recovering = true;
-                        data.rate_kib = record["rateKib"].as_u64().unwrap_or(0).min(1048576);
-                        data.ledger = match record.get("version") {
-                            Some(v) if v == 2 || v == 3 || v == 4 => {
-                                let ledger: Option<Ledger> =
-                                    serde_json::from_value(record["ledger"].clone())
-                                        .map_err(|e| format!("Diario inválido: {e}"))?;
-                                let valid = match (&ledger, v.as_u64()) {
-                                    (Some(l), Some(4)) => {
-                                        l.rule.is_some()
-                                            && record["action"] == "copy"
-                                            && !l.edits.is_empty()
-                                            && l.items.keys().eq(l.edits.keys())
-                                            && l.items
-                                                .values()
-                                                .all(|item| item.subdirectory.is_none())
-                                    }
-                                    (Some(l), Some(3)) => {
-                                        l.edits.is_empty()
-                                            && !l.folders.is_empty()
-                                            && l.rule.is_some()
-                                            && record["action"] == "move"
-                                            && l.items
-                                                .values()
-                                                .all(|item| item.subdirectory.is_some())
-                                    }
-                                    (Some(l), Some(2)) => {
-                                        l.edits.is_empty()
-                                            && l.folders.is_empty()
-                                            && l.items
-                                                .values()
-                                                .all(|item| item.subdirectory.is_none())
-                                    }
-                                    (None, Some(2)) => true,
-                                    _ => false,
-                                };
-                                if !valid {
-                                    return Err("La versión del diario no corresponde a las operaciones registradas".into());
-                                }
-                                ledger
-                            }
-                            None | Some(Value::Number(_))
-                                if record["version"].is_null() || record["version"] == 1 =>
-                            {
-                                None
-                            }
-                            _ => return Err("Versión de diario desconocida".into()),
-                        };
-                        data.rule_name = data
-                            .ledger
-                            .as_ref()
-                            .and_then(|l| l.rule.as_ref())
-                            .map(|r| r.name.clone());
-                        let finished = record["finished"] == true
-                            && data.ledger.as_ref().is_some_and(|l| {
-                                data.sources.iter().all(|p| l.items.contains_key(p))
-                            })
-                            && data.ledger.as_ref().is_some_and(|l| {
-                                l.items.values().all(|v| v.phase == Phase::Completed)
-                            });
-                        let review =
-                            data.ledger.as_ref().is_none_or(|l| {
-                                data.sources.iter().any(|p| !l.items.contains_key(p))
-                            }) || record["status"] == "needsIntervention";
-                        data.state = if finished {
-                            "completed"
-                        } else if review {
-                            "review"
-                        } else {
-                            "saved"
-                        };
-                        data.phase = data.state;
-                        data.can_cancel = false;
-                        data.can_retry = !finished && !review;
-                        data.journal_status = if review {
-                            Phase::NeedsIntervention
-                        } else {
-                            Phase::Interrupted
-                        };
-                        if review {
-                            data.error = Some(record["error"].as_str().unwrap_or("La identidad o la fase no permiten reanudar. Revisa el origen, el destino y los temporales antes de iniciar una operación nueva.").into());
-                        }
-                        if finished && (record["version"] == 3 || record["version"] == 4) {
-                            data.results = data
-                                .ledger
-                                .as_ref()
-                                .unwrap()
-                                .items
-                                .values()
-                                .filter_map(|item| item.outcome.clone())
-                                .collect();
-                            data.completed = data.sources.iter().cloned().collect();
-                            data.files_done = data.results.len() as u64;
-                            data.files_total = data.files_done;
-                            if let Err(error) = job.history(&data, "completed") {
-                                data.error = Some(error);
-                            }
-                        }
-                    }
-                    Ok(job)
-                };
-                match restore() {
-                    Ok(job) => jobs.push_back(job),
-                    Err(error) => recovery_errors.push(format!("{id}: {error}")),
-                }
-                next = next.max(number.saturating_add(1));
-            }
+        if matches!(lease, Lease::Held(_)) {
+            let restored = Self::restore_jobs(&history, &journal)?;
+            jobs = restored.0;
+            next = restored.1;
+            recovery_errors.extend(restored.2);
         }
+        let unavailable = matches!(lease, Lease::Waiting(_));
         let shared = Arc::new(Shared {
-            lease,
-            unavailable,
+            lease: Mutex::new(lease),
+            unavailable: AtomicBool::new(unavailable),
+            detached: false,
             busy_io: Default::default(),
-            recovery_errors,
+            recovery_errors: Mutex::new(recovery_errors),
             history,
             journal,
             queue: Mutex::new(Queue { jobs }),
@@ -332,13 +369,77 @@ impl TransferManager {
             worker: Some(worker),
         })
     }
+    /// Queue for helper processes (network mounting at login) that must never own,
+    /// recover or wait for the user's transfer journal. It starts no worker.
+    pub(crate) fn detached(history: Arc<crate::history::History>) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                lease: Mutex::new(Lease::None),
+                unavailable: AtomicBool::new(true),
+                detached: true,
+                busy_io: Default::default(),
+                recovery_errors: Mutex::new(vec![DETACHED_JOURNAL.into()]),
+                history,
+                journal: None,
+                queue: Mutex::new(Queue {
+                    jobs: VecDeque::new(),
+                }),
+                changed: Condvar::new(),
+                stopped: AtomicBool::new(false),
+                next_id: AtomicU64::new(1),
+            }),
+            worker: None,
+        }
+    }
+
+    /// Takes the journal once the process that owned it has released it, and
+    /// recovers its saved jobs exactly as a fresh start would.
+    fn regain(&self) -> bool {
+        if !self.shared.unavailable.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.shared.detached {
+            return false;
+        }
+        let mut lease = self.shared.lease.lock().unwrap();
+        let Lease::Waiting(fd) = &*lease else {
+            return !self.shared.unavailable.load(Ordering::Acquire);
+        };
+        if rustix::fs::flock(fd, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
+            return false;
+        }
+        match Self::restore_jobs(&self.shared.history, &self.shared.journal) {
+            Ok((jobs, next, errors)) => {
+                self.shared.queue.lock().unwrap().jobs.extend(jobs);
+                self.shared.next_id.fetch_max(next, Ordering::AcqRel);
+                *self.shared.recovery_errors.lock().unwrap() = errors;
+                let Lease::Waiting(fd) = std::mem::replace(&mut *lease, Lease::None) else {
+                    unreachable!()
+                };
+                *lease = Lease::Held(fd);
+                self.shared.unavailable.store(false, Ordering::Release);
+                self.shared.changed.notify_all();
+                true
+            }
+            Err(error) => {
+                let _ = rustix::fs::flock(fd, rustix::fs::FlockOperation::Unlock);
+                *self.shared.recovery_errors.lock().unwrap() = vec![format!(
+                    "No se pudo recuperar el diario de transferencias: {error}"
+                )];
+                false
+            }
+        }
+    }
     pub(crate) fn call(&self, method: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        if method.starts_with("transfer") {
+            self.regain();
+        }
         Some(match method {
             "transferStart" => self.start(args.first().unwrap_or(&Value::Null)),
             "transferList" => {
                 let queue = self.shared.queue.lock().unwrap();
                 Ok(
-                    json!({"ok":1,"recoveryErrors":self.shared.recovery_errors,"jobs":queue.jobs.iter().map(|job| {let mut v=serde_json::to_value(&*job.data.lock().unwrap()).unwrap();v["paused"]=json!(job.suspended.load(Ordering::Acquire));v}).collect::<Vec<_>>()}),
+                    json!({"ok":1,"recoveryErrors":*self.shared.recovery_errors.lock().unwrap(),"jobs":queue.jobs.iter().map(|job| {let mut v=serde_json::to_value(&*job.data.lock().unwrap()).unwrap();v["paused"]=json!(job.suspended.load(Ordering::Acquire));v}).collect::<Vec<_>>()}),
                 )
             }
             "transferCancel" | "transferSave" | "transferPause" | "transferResume"
@@ -351,7 +452,7 @@ impl TransferManager {
     }
 
     pub(crate) fn available(&self) -> bool {
-        !self.shared.unavailable
+        self.regain()
     }
     pub(crate) fn rule_state(&self, id: u64) -> Option<bool> {
         self.shared
@@ -399,8 +500,13 @@ impl TransferManager {
         options: &Value,
         plan: Option<Ledger>,
     ) -> Result<Value, String> {
-        if self.shared.unavailable {
-            return Err("Otra instancia tiene abierto el diario de transferencias".into());
+        if !self.regain() {
+            return Err(if self.shared.detached {
+                DETACHED_JOURNAL
+            } else {
+                BUSY_JOURNAL
+            }
+            .into());
         }
         let requested = options["sources"]
             .as_array()
@@ -500,7 +606,16 @@ impl TransferManager {
                     data.rule_name = plan.rule.as_ref().map(|r| r.name.clone());
                     Some(plan)
                 }
-                None => Ledger::prepare(&data.sources, &data.destination).ok(),
+                None => match prepare_ledger(&data.sources, &data.destination) {
+                    Ok(ledger) => Some(ledger),
+                    // The copy is still safe, but a crash sends it to review.
+                    Err(error) => {
+                        data.notice = Some(format!(
+                            "Si esta transferencia se interrumpe, no podrá reanudarse sola: no se registró la identidad de los archivos ({error}). Quedará pendiente de revisión."
+                        ));
+                        None
+                    }
+                },
             };
             job.persist(&data)?;
             #[cfg(test)]
@@ -533,6 +648,7 @@ impl TransferManager {
                 rate_kib: 0,
                 ledger: None,
                 recovering: false,
+                cleanup: false,
                 journal_status: Phase::Prepared,
                 state: "queued",
                 phase: "queued",
@@ -551,6 +667,7 @@ impl TransferManager {
                 speed_bytes_per_second: 0.0,
                 eta_seconds: None,
                 error: None,
+                notice: None,
                 conflict: None,
                 results: Vec::new(),
                 completed: BTreeSet::new(),
@@ -878,7 +995,6 @@ fn reconcile(job: &Job) -> Result<(), String> {
     struct Recovery {
         source: PathBuf,
         target: PathBuf,
-        stage: PathBuf,
         publish: bool,
     }
     let check = || -> io::Result<Vec<Recovery>> {
@@ -964,7 +1080,6 @@ fn reconcile(job: &Job) -> Result<(), String> {
                         published.push(Recovery {
                             source: path.clone(),
                             target,
-                            stage: entry_directory.join(item.stage.as_ref().unwrap()),
                             publish: false,
                         });
                     }
@@ -980,14 +1095,12 @@ fn reconcile(job: &Job) -> Result<(), String> {
                                     })
                             }) =>
                     {
+                        item.stage
+                            .as_ref()
+                            .ok_or_else(|| io::Error::other("Falta el temporal"))?;
                         published.push(Recovery {
                             source: path.clone(),
                             target: entry_directory.join(path.file_name().unwrap()),
-                            stage: entry_directory.join(
-                                item.stage
-                                    .as_ref()
-                                    .ok_or_else(|| io::Error::other("Falta el temporal"))?,
-                            ),
                             publish: true,
                         });
                     }
@@ -1016,7 +1129,6 @@ fn reconcile(job: &Job) -> Result<(), String> {
     for Recovery {
         source,
         target,
-        stage,
         publish,
     } in published
     {
@@ -1116,7 +1228,7 @@ fn reconcile(job: &Job) -> Result<(), String> {
         mark_done(
             job,
             &source,
-            json!({"ok":1,"source":source,"target":target,"action":"copied","sourceRetained":true,"recovered":true,"undoUnavailable":true,"metadataWarnings":[format!("La carpeta de recuperación conserva un enlace testigo: {}", stage.display())]}),
+            json!({"ok":1,"source":source,"target":target,"action":"copied","sourceRetained":true,"recovered":true,"undoUnavailable":true}),
         )?;
         job.data.lock().unwrap().can_cancel = true;
     }
@@ -1326,7 +1438,7 @@ impl Drop for TransferManager {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        if let Some(fd) = &self.shared.lease {
+        if let Lease::Held(fd) = &*self.shared.lease.lock().unwrap() {
             // fork briefly duplicates CLOEXEC descriptors before exec. Release
             // explicitly once the only worker has stopped.
             let _ = rustix::fs::flock(fd, rustix::fs::FlockOperation::Unlock);
@@ -1354,6 +1466,19 @@ fn worker_loop(shared: Arc<Shared>) {
             loop {
                 if shared.stopped.load(Ordering::Acquire) {
                     return;
+                }
+                if let Some(job) = queue
+                    .jobs
+                    .iter()
+                    .find(|job| job.data.lock().unwrap().cleanup)
+                    .cloned()
+                {
+                    drop(queue);
+                    shared.busy_io.store(true, Ordering::Release);
+                    release_restored_witnesses(&job);
+                    shared.busy_io.store(false, Ordering::Release);
+                    queue = shared.queue.lock().unwrap();
+                    continue;
                 }
                 if let Some(job) = queue
                     .jobs
@@ -1731,8 +1856,7 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
             }
         }
     }
-    let release = result["recovered"] != true
-        && matches!(result["action"].as_str(), Some("copied" | "moved"));
+    let release = matches!(result["action"].as_str(), Some("copied" | "moved"));
     let mut data = job.data.lock().unwrap();
     if let Some(item) = data.ledger.as_mut().and_then(|l| l.items.get_mut(source)) {
         item.outcome = Some(
@@ -1758,42 +1882,96 @@ fn mark_done(job: &Job, source: &Path, result: Value) -> Result<(), String> {
     job.persist(&data)?;
     inject_crash_at("ItemCompleted");
     if release {
-        if let Some(item) = data
-            .ledger
-            .as_ref()
-            .and_then(|l| l.items.get(source))
-            .filter(|i| i.proof.is_some())
-        {
-            let ledger = data.ledger.as_ref().unwrap();
-            let relative = item.subdirectory.as_deref().unwrap_or(Path::new(""));
-            let result = checked_root(ledger, &data.destination)
-                .and_then(|root| layout::walk(root, relative, &ledger.folders, None))
-                .and_then(|dst| {
-                    dst.ok_or_else(|| {
-                        io::Error::other("Falta la subcarpeta para retirar el testigo")
-                    })
-                })
-                .and_then(|dst| item.release_witness(&dst));
-            if let Err(error) = result {
-                let stage = data
-                    .destination
-                    .join(relative)
-                    .join(item.stage.as_deref().unwrap_or(Path::new(".")));
-                let last = data.results.last_mut().unwrap();
-                if !last["metadataWarnings"].is_array() {
-                    last["metadataWarnings"] = json!([]);
-                }
-                last["metadataWarnings"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!(format!(
-                        "Revisa la carpeta de recuperación {} · {error}",
-                        stage.display()
-                    )));
+        // The flag reaches the journal with the next write. A crash before that
+        // repeats an idempotent release when the journal is restored.
+        if let Err(warning) = release_witness_of(&mut data, source) {
+            let last = data.results.last_mut().unwrap();
+            if !last["metadataWarnings"].is_array() {
+                last["metadataWarnings"] = json!([]);
             }
+            last["metadataWarnings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(warning));
         }
     }
     Ok(())
+}
+/// Removes the private stage of a completed item and records it in the ledger.
+/// Returns a user-facing warning when a safe release cannot be guaranteed.
+fn release_witness_of(data: &mut JobData, source: &Path) -> Result<(), String> {
+    let Some(ledger) = data.ledger.as_ref() else {
+        return Ok(());
+    };
+    let Some(item) = ledger.items.get(source).filter(|i| i.witness_pending()) else {
+        return Ok(());
+    };
+    let relative = item.subdirectory.as_deref().unwrap_or(Path::new(""));
+    let result = checked_root(ledger, &data.destination)
+        .and_then(|root| layout::walk(root, relative, &ledger.folders, None))
+        .and_then(|dst| {
+            dst.ok_or_else(|| io::Error::other("Falta la subcarpeta para retirar el testigo"))
+        })
+        .and_then(|dst| item.release_witness(&dst));
+    match result {
+        Ok(()) => {
+            if let Some(item) = data.ledger.as_mut().and_then(|l| l.items.get_mut(source)) {
+                item.witness_released = true;
+            }
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "Revisa la carpeta de recuperación {} · {error}",
+            data.destination
+                .join(relative)
+                .join(item.stage.as_deref().unwrap_or(Path::new(".")))
+                .display()
+        )),
+    }
+}
+/// Releases the witnesses of completed items restored from the journal. Runs in
+/// the transfer worker, never in the constructor, so a slow destination cannot
+/// delay the application start.
+fn release_restored_witnesses(job: &Job) {
+    let mut data = job.data.lock().unwrap();
+    data.cleanup = false;
+    if data.state == "review" {
+        return;
+    }
+    let pending: Vec<PathBuf> = data
+        .ledger
+        .as_ref()
+        .map(|l| {
+            l.items
+                .iter()
+                .filter(|(_, item)| item.witness_pending())
+                .map(|(source, _)| source.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut warnings = Vec::new();
+    let mut released = false;
+    for source in &pending {
+        match release_witness_of(&mut data, source) {
+            Ok(()) => released = true,
+            Err(warning) => warnings.push(warning),
+        }
+    }
+    if released {
+        if let Err(error) = job.persist(&data) {
+            warnings.push(format!("No se pudo registrar la limpieza: {error}"));
+        }
+    }
+    if !warnings.is_empty() {
+        let previous = data.error.take();
+        data.error = Some(
+            previous
+                .into_iter()
+                .chain(warnings)
+                .collect::<Vec<_>>()
+                .join(" · "),
+        );
+    }
 }
 fn resolve_conflict(job: &Job, source: &Path, target: &Path) -> Result<Choice, String> {
     let source_info = metadata_value(source)?;
@@ -1873,8 +2051,56 @@ fn plan(path: &Path, depth: usize, job: &Job) -> io::Result<(u64, u64)> {
 }
 
 #[cfg(test)]
+thread_local! {
+    static FAIL_LEDGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn prepare_ledger(sources: &[PathBuf], destination: &Path) -> std::io::Result<Ledger> {
+    #[cfg(test)]
+    if FAIL_LEDGER.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("statx sin identificador de montaje"));
+    }
+    Ledger::prepare(sources, destination)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_job_without_identities_says_it_cannot_resume_by_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("a.txt");
+        fs::write(&source, "a").unwrap();
+        let dest = tmp.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        let queue =
+            TransferManager::open(Default::default(), Some(tmp.path().join("journal"))).unwrap();
+        FAIL_LEDGER.with(|fail| fail.set(true));
+        let id = queue
+            .start(&json!({"sources":[source],"destination":dest,"action":"copy"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        FAIL_LEDGER.with(|fail| fail.set(false));
+        let job = wait_state(&queue, &id, "completed");
+        assert!(
+            job["notice"]
+                .as_str()
+                .unwrap()
+                .contains("no podrá reanudarse sola"),
+            "{job}"
+        );
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"a");
+        let other = tmp.path().join("b.txt");
+        fs::write(&other, "b").unwrap();
+        let id = queue
+            .start(&json!({"sources":[other],"destination":dest,"action":"copy"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(wait_state(&queue, &id, "completed")["notice"].is_null());
+    }
     pub(super) fn list(manager: &TransferManager) -> Vec<Value> {
         manager.call("transferList", &[]).unwrap().unwrap()["jobs"]
             .as_array()

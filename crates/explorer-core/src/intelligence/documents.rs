@@ -41,25 +41,6 @@ pub(super) fn extract(ext: &str, bytes: &[u8], cancel: &AtomicBool) -> Result<St
     Ok(text[..end].to_owned())
 }
 
-pub(super) fn sensitive(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim();
-        (line.starts_with("-----BEGIN ") && line.contains("PRIVATE KEY-----"))
-            || line.split_once('=').is_some_and(|(key, value)| {
-                !value.trim().is_empty()
-                    && matches!(
-                        key.trim().to_ascii_lowercase().as_str(),
-                        "aws_access_key_id"
-                            | "aws_secret_access_key"
-                            | "password"
-                            | "client_secret"
-                            | "api_key"
-                            | "access_token"
-                    )
-            })
-    })
-}
-
 fn xml_package(ext: &str, bytes: &[u8]) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     if zip.len() > 2048 {

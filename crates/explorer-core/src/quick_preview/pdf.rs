@@ -204,6 +204,12 @@ mod tests {
     }
     #[test]
     fn renders_requested_page_and_rejects_out_of_range_or_bad_pdf() {
+        if !crate::test_support::tools(
+            "quick_preview::pdf::renders_requested_page",
+            &["pdfinfo", "pdftoppm"],
+        ) {
+            return;
+        }
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("nombre ; $(touch no).pdf");
         std::fs::write(&path, fixture()).unwrap();
@@ -216,6 +222,30 @@ mod tests {
             .contains("2 páginas"));
         std::fs::write(&path, b"bad pdf").unwrap();
         assert!(preview(open_regular(&path).unwrap(), 1).is_err());
+    }
+    // H3: sin Poppler la vista previa explica qué instalar en vez de fallar a ciegas.
+    #[test]
+    fn missing_poppler_is_reported_to_the_user() {
+        const TEST: &str = "quick_preview::pdf::tests::missing_poppler_is_reported_to_the_user";
+        if std::env::var_os("TANATL_TEST_NO_POPPLER").is_none() {
+            let empty = tempfile::tempdir().unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env("PATH", empty.path())
+                .env("TANATL_TEST_NO_POPPLER", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("documento.pdf");
+        std::fs::write(&path, fixture()).unwrap();
+        let error = preview(open_regular(&path).unwrap(), 1).unwrap_err();
+        assert!(
+            error.contains("Instala Poppler (pdfinfo y pdftoppm)"),
+            "{error}"
+        );
     }
     #[test]
     fn process_deadline_and_output_cap_are_enforced() {

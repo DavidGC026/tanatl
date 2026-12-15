@@ -60,7 +60,11 @@ fn document_with_macro_is_rejected_without_publishing() {
 #[test]
 fn real_office_converts_pdf_and_roundtrips_writer() {
     if !documents::available() {
-        eprintln!("LibreOffice y bubblewrap ausentes");
+        crate::test_support::omitted(
+            "conversion::verification::real_office_converts_pdf",
+            "LibreOffice o bubblewrap ausentes",
+            &["soffice", "bwrap"],
+        );
         return;
     }
     let temp = tempfile::tempdir().unwrap();
@@ -90,7 +94,7 @@ fn real_office_converts_pdf_and_roundtrips_writer() {
 
 #[test]
 fn concurrent_publication_keeps_both_files_and_preserves_input() {
-    if program("magick").is_none() {
+    if !crate::test_support::tools("conversion::verification::magick", &["magick"]) {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
@@ -123,6 +127,11 @@ fn hardware_plan_requires_verified_codec_and_device() {
     let engines = hardware::capabilities(Resources::default().budget()).engines;
     eprintln!("Motores verificados: {}", json!(engines));
     if engines.is_empty() {
+        crate::test_support::omitted(
+            "conversion::verification::hardware_engines",
+            "sin motores de vídeo por hardware",
+            &["vaapi"],
+        );
         return;
     }
     let source = temp.path().join("clip.mp4");
@@ -178,6 +187,11 @@ fn hardware_plan_requires_verified_codec_and_device() {
 #[test]
 fn real_ffmpeg_can_be_cancelled_while_encoding() {
     let Some(exe) = program("ffmpeg") else {
+        crate::test_support::omitted(
+            "conversion::verification::ffmpeg",
+            "falta ffmpeg",
+            &["ffmpeg"],
+        );
         return;
     };
     let cancel = AtomicBool::new(false);
@@ -238,6 +252,11 @@ fn only_the_affected_office_build_reports_a_spreadsheet_limitation() {
 #[test]
 fn real_office_exports_calc_and_impress_inputs() {
     if !documents::available() {
+        crate::test_support::omitted(
+            "conversion::verification::real_office_exports_calc",
+            "LibreOffice o bubblewrap ausentes",
+            &["soffice", "bwrap"],
+        );
         return;
     }
     let root = tempfile::tempdir().unwrap();

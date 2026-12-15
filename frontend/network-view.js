@@ -124,6 +124,9 @@ const NetworkView=(()=>{
     dialog.querySelector('p').textContent='Conecta la carpeta para copiar los archivos seleccionados a '+loc.share+'.';
     for(const id of ['nType','nHost','nPort','nUser','nDomain','nName','netDiscover'])document.getElementById(id).disabled=true;
     browse.textContent='Conectar y copiar';
+    // This button mounts the saved share instead of listing folders: drop the
+    // delegated pickShares action, as assigning onclick replaced the inline one.
+    browse.removeAttribute('data-on-click');
     browse.onclick=()=>networkTask(async active=>{
       const credentials={...loc,pass:document.getElementById('nPass').value};
       let mounted;try{mounted=await runNetworkRequest('netMount',credentials,active);}finally{delete credentials.pass;}

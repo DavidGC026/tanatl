@@ -2,7 +2,9 @@
 #[cfg(test)]
 mod benchmark;
 mod documents;
+mod identity;
 mod perceptual;
+mod privacy;
 mod semantic;
 
 use crate::{search, storage, ExplorerCore};
@@ -29,6 +31,13 @@ const PLAIN_BYTES: u64 = 4 << 20;
 const IMAGE_BYTES: u64 = 24 << 20;
 const VERSION: i32 = 1;
 
+pub(crate) use privacy::criteria as privacy_criteria;
+
+/// Who listens on Ollama's port, for the user to review before sending.
+pub(crate) fn provider_identity() -> Result<Value, String> {
+    identity::current().map(|id| id.json())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Image,
@@ -49,6 +58,15 @@ impl Kind {
             Self::Image => 3000,
             Self::Text => 1000,
             Self::Semantic => 128,
+        }
+    }
+    /// `user_version` of a current index. Text and semantic indexes record the
+    /// privacy filter they were written with.
+    fn version(self) -> i32 {
+        if self == Self::Image {
+            VERSION
+        } else {
+            privacy::FILTER_VERSION
         }
     }
     fn limit(self) -> u64 {
@@ -72,6 +90,9 @@ struct Options {
     threshold: u32,
     #[serde(default)]
     exclude: Vec<String>,
+    /// Key of an unverified embeddings listener the user accepted for this task.
+    #[serde(default)]
+    provider_consent: Option<String>,
 }
 fn threshold() -> u32 {
     10
@@ -96,7 +117,7 @@ pub fn run(
         || root.parent().is_none_or(|p| p == Path::new("/"))
         || root.components().any(|part| match part {
             Component::RootDir => false,
-            Component::Normal(name) => name.to_str().is_none_or(sensitive_name),
+            Component::Normal(name) => name.to_str().is_none_or(privacy::sensitive_name),
             _ => true,
         })
         || root.starts_with(&core.config_dir)
@@ -116,6 +137,10 @@ pub fn run(
             .any(|name| name.is_empty() || name.len() > 255 || name.contains('/'))
         || opts.query.len() > 2048
         || opts.threshold > 24
+        || opts
+            .provider_consent
+            .as_ref()
+            .is_some_and(|key| key.len() > 512)
     {
         return Err("Revisa las exclusiones, la consulta o el umbral".into());
     }
@@ -130,18 +155,7 @@ pub fn run(
         .map_err(|_| "Ya hay un índice en uso")?;
     checkpoint(cancel)?;
     if opts.operation == "remove" {
-        for name in [
-            path.with_extension("sqlite-journal"),
-            path.with_extension("sqlite-wal"),
-            path.with_extension("sqlite-shm"),
-            path,
-        ] {
-            match fs::remove_file(name) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.to_string()),
-            }
-        }
+        purge(&path)?;
         return Ok(json!({"ok":1}));
     }
     if !matches!(opts.operation.as_str(), "build" | "search") {
@@ -160,12 +174,21 @@ pub fn run(
         Some(semantic::Provider::installed(
             &opts.model,
             core.resources.budget().cpu.saturating_sub(1).clamp(1, 4),
+            opts.provider_consent.as_deref(),
             cancel,
         )?)
     } else {
         None
     };
-    let db_exists = path.exists();
+    let mut db_exists = path.exists();
+    if db_exists && kind != Kind::Image && written_version(&path)? < privacy::FILTER_VERSION {
+        // Written before the current privacy filter: it may hold secrets.
+        purge(&path)?;
+        if opts.operation != "build" {
+            return Err("Este índice se creó con un filtro de privacidad anterior y se eliminó. Vuelve a crearlo".into());
+        }
+        db_exists = false;
+    }
     if !db_exists {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
@@ -199,7 +222,7 @@ pub fn run(
         let version: i32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(sql)?;
-        if version != VERSION {
+        if version != kind.version() {
             return Err("Versión del índice incompatible. Elimínalo y vuelve a crearlo".into());
         }
     }
@@ -250,7 +273,8 @@ pub fn run(
             },
         };
         index.scan()?;
-        let results = json!({"ok":1,"scanned":index.seen,"total":index.indexed,"updated":index.updated,"omitted":index.omitted,"provider":profile});
+        let results = json!({"ok":1,"scanned":index.seen,"total":index.indexed,"updated":index.updated,"omitted":index.omitted,"provider":profile,
+            "providerIdentity":provider.as_ref().map(semantic::Provider::identity)});
         let table = match kind {
             Kind::Text => Some("fragments"),
             Kind::Semantic => Some("vectors"),
@@ -309,32 +333,51 @@ fn checkpoint(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
-fn private(name: &str) -> bool {
-    name.starts_with('.') || sensitive_name(name)
+fn written_version(path: &Path) -> Result<i32, String> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .and_then(|db| db.pragma_query_value(None, "user_version", |row| row.get(0)))
+    .map_err(sql)
 }
-fn sensitive_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.contains("credential")
-        || name.contains("secret")
-        || name.contains("password")
-        || name.starts_with("id_ed25519")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ecdsa")
-        || matches!(
-            name.as_str(),
-            "authorized_keys"
-                | "known_hosts"
-                | "node_modules"
-                | "target"
-                | ".ssh"
-                | ".gnupg"
-                | ".aws"
-                | ".kube"
-                | ".config"
-                | ".git"
-                | ".env"
-                | ".local"
-        )
+/// Removes an index after overwriting its text inside SQLite. `secure_delete`
+/// zeroes the freed pages and `VACUUM` rewrites the file; on copy-on-write or
+/// flash storage, older blocks may survive outside SQLite's control.
+fn purge(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        // A damaged file cannot be scrubbed by SQLite; it is still removed.
+        let _ = scrub(path);
+    }
+    for name in [
+        path.with_extension("sqlite-journal"),
+        path.with_extension("sqlite-wal"),
+        path.with_extension("sqlite-shm"),
+        path.to_path_buf(),
+    ] {
+        match fs::remove_file(name) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+fn scrub(path: &Path) -> Result<(), String> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sql)?;
+    db.execute_batch("PRAGMA secure_delete=ON;").map_err(sql)?;
+    for table in ["fragments", "vectors", "files"] {
+        // Each kind has only some of these tables.
+        let _ = db.execute(&format!("DELETE FROM {table}"), []);
+    }
+    db.execute_batch("VACUUM;").map_err(sql)
+}
+fn private(name: &str) -> bool {
+    privacy::sensitive_name(name)
 }
 fn extension(path: &Path) -> String {
     path.extension()
@@ -414,7 +457,9 @@ fn signature(m: &Metadata) -> String {
 }
 
 fn initialize(db: &Connection, kind: Kind) -> Result<(), String> {
-    db.execute_batch("PRAGMA user_version=1; CREATE TABLE info(profile TEXT NOT NULL, indexed_at INTEGER);
+    db.pragma_update(None, "user_version", kind.version())
+        .map_err(sql)?;
+    db.execute_batch("CREATE TABLE info(profile TEXT NOT NULL, indexed_at INTEGER);
         INSERT INTO info(profile) VALUES ('');
         CREATE TABLE files(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, width INTEGER, height INTEGER, size INTEGER,
         dhash INTEGER, phash INTEGER, sha BLOB, seen INTEGER NOT NULL,
@@ -586,7 +631,7 @@ impl Build<'_> {
                 .map_err(sql)?;
         } else {
             let text = match documents::extract(&ext, &input, self.scope.cancel) {
-                Ok(text) if !text.trim().is_empty() && !documents::sensitive(&text) => text,
+                Ok(text) if !text.trim().is_empty() && !privacy::sensitive_text(&text) => text,
                 _ => {
                     checkpoint(self.scope.cancel)?;
                     self.omitted += 1;
@@ -820,7 +865,9 @@ fn semantic_search(
         .collect();
     provider.unchanged(scope.cancel)?;
     scope.check_root()?;
-    Ok(json!({"ok":1,"matches":matches,"provider":provider.stamp()}))
+    Ok(
+        json!({"ok":1,"matches":matches,"provider":provider.stamp(),"providerIdentity":provider.identity()}),
+    )
 }
 
 #[cfg(test)]
@@ -828,7 +875,11 @@ mod tests {
     use super::*;
 
     fn fixture(mode: &str) -> (tempfile::TempDir, ExplorerCore, PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
+        // Not `.tmpXXXX`: hidden folders are never indexed.
+        let temp = tempfile::Builder::new()
+            .prefix("tanatl-index")
+            .tempdir()
+            .unwrap();
         let home = temp.path().join("home");
         let docs = home.join("project");
         fs::create_dir_all(&docs).unwrap();
@@ -879,6 +930,91 @@ mod tests {
         );
         call(json!({"operation":"remove"})).unwrap();
         assert!(call(json!({"operation":"search","query":"tuneles"})).is_err());
+    }
+
+    #[test]
+    fn secrets_in_documents_never_reach_the_text_index() {
+        let (_tmp, core, docs) = fixture("contentIndex");
+        fs::write(docs.join("guia.md"), "Red interna del laboratorio").unwrap();
+        fs::write(
+            docs.join("despliegue.md"),
+            "Red interna del laboratorio\nexport DB_PASSWORD=Qz8!vR2m#Lp4",
+        )
+        .unwrap();
+        fs::write(
+            docs.join("compose.yml"),
+            "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: Qz8vR2mLp4Xw",
+        )
+        .unwrap();
+        fs::write(docs.join("api-token.txt"), "Red interna del laboratorio").unwrap();
+        let cancel = AtomicBool::new(false);
+        let call = |op: Value| run(&core, "contentIndex", &docs, &op, &cancel, |_, _| {});
+        call(json!({"operation":"build"})).unwrap();
+        let found = call(json!({"operation":"search","query":"laboratorio"})).unwrap();
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(found["matches"][0]["path"], json!(docs.join("guia.md")));
+        let db = fs::read_dir(core.cache_dir.join("intelligence"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let raw = fs::read(&db).unwrap();
+        for secret in ["Qz8!vR2m#Lp4", "Qz8vR2mLp4Xw"] {
+            assert!(!raw.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn indexes_written_with_the_previous_filter_are_purged_before_use() {
+        let (_tmp, core, docs) = fixture("contentIndex");
+        fs::write(docs.join("guia.md"), "Red interna del laboratorio").unwrap();
+        let cancel = AtomicBool::new(false);
+        let call = |op: Value| run(&core, "contentIndex", &docs, &op, &cancel, |_, _| {});
+        call(json!({"operation":"build"})).unwrap();
+        let db = fs::read_dir(core.cache_dir.join("intelligence"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        // An index from 0.11.0: version 1 and a fragment the new filter rejects.
+        let secret =
+            "laboratorio export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYzEXAMPLEKEY";
+        {
+            let old = Connection::open(&db).unwrap();
+            old.execute(
+                "INSERT INTO fragments(path, text) VALUES (?1, ?2)",
+                rusqlite::params![docs.join("viejo.md").to_string_lossy(), secret],
+            )
+            .unwrap();
+            old.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let query = json!({"operation":"search","query":"laboratorio"});
+        let refused = call(query.clone()).unwrap_err();
+        assert!(
+            refused.contains("filtro de privacidad anterior"),
+            "{refused}"
+        );
+        assert!(!db.exists());
+        // Rebuilding starts from scratch with the current filter.
+        assert_eq!(call(json!({"operation":"build"})).unwrap()["updated"], 1);
+        let found = call(query).unwrap();
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(found["matches"][0]["path"], json!(docs.join("guia.md")));
+        let current = Connection::open(&db).unwrap();
+        let version: i32 = current
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, privacy::FILTER_VERSION);
+        // The same happens when the outdated index is found by a build.
+        current.pragma_update(None, "user_version", 1).unwrap();
+        drop(current);
+        assert_eq!(call(json!({"operation":"build"})).unwrap()["updated"], 1);
+        assert_eq!(
+            super::privacy_criteria()["version"],
+            privacy::FILTER_VERSION
+        );
     }
 
     #[test]
@@ -950,12 +1086,14 @@ mod tests {
         )
         .unwrap();
         let cancel = AtomicBool::new(false);
+        // The fixture server is not a system-installed Ollama: accept that socket.
+        let consent = identity::current().unwrap().key;
         let call = |operation, model| {
             run(
                 &core,
                 "semanticIndex",
                 &docs,
-                &json!({"operation":operation,"model":model,"query":"redes privadas"}),
+                &json!({"operation":operation,"model":model,"query":"redes privadas","providerConsent":consent}),
                 &cancel,
                 |_, _| {},
             )

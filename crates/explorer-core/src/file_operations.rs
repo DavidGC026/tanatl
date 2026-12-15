@@ -40,6 +40,76 @@ impl PartialEq for Snapshot {
     }
 }
 
+/// What one capture may keep in memory. A snapshot holds the whole tree
+/// because verification compares it once the copy is complete; a tree that
+/// does not fit is refused before memory runs out, and the caller keeps the
+/// original as with any other capture error. The limit is fixed for the
+/// process, so a tree that fit its first capture fits the later ones. One
+/// transfer holds up to three snapshots at a time.
+fn snapshot_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = SNAPSHOT_LIMIT.get() {
+        return limit;
+    }
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let ceiling =
+            crate::performance::memory_ceiling_mib().map_or(4 << 30, |mib| (mib as usize) << 20);
+        (ceiling / 16).clamp(64 << 20, 1 << 30)
+    })
+}
+#[cfg(test)]
+thread_local! {
+    static SNAPSHOT_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+/// Bytes held per entry: its name and snapshot in the parent's map, whose
+/// B-tree nodes are partly empty, plus allocator overhead.
+const ENTRY_BYTES: usize = 2 * std::mem::size_of::<(OsString, Snapshot)>() + 48;
+/// A directory with children holds at least one whole B-tree node; std's
+/// nodes have room for 11 entries.
+const NODE_BYTES: usize = 11 * std::mem::size_of::<(OsString, Snapshot)>() + 64;
+/// Buffers that live only while one entry is read (attribute names and
+/// values, file contents). They do not grow with the tree.
+const WORKING_BYTES: usize = (64 + 64 + 128) << 10;
+/// Per listed name, per extended attribute and per tracked hard link. An
+/// entry with attributes also holds a whole node of its attribute map.
+const NAME_BYTES: usize = std::mem::size_of::<OsString>() + 24;
+const ATTRIBUTE_BYTES: usize = 2 * std::mem::size_of::<(OsString, Vec<u8>)>() + 32;
+const ATTRIBUTE_NODE_BYTES: usize = 11 * std::mem::size_of::<(OsString, Vec<u8>)>() + 64;
+const LINK_BYTES: usize = 2 * std::mem::size_of::<((u64, u64), PathBuf)>() + 24;
+
+/// State of one capture: hard links seen so far and the memory it holds.
+struct Walk {
+    hardlinks: BTreeMap<(u64, u64), PathBuf>,
+    used: usize,
+    peak: usize,
+    limit: usize,
+}
+impl Walk {
+    fn new() -> Self {
+        Self {
+            hardlinks: BTreeMap::new(),
+            used: 0,
+            peak: 0,
+            limit: snapshot_limit().saturating_sub(WORKING_BYTES),
+        }
+    }
+    fn charge(&mut self, bytes: usize) -> io::Result<()> {
+        self.used = self.used.saturating_add(bytes);
+        self.peak = self.peak.max(self.used);
+        if self.used > self.limit {
+            return Err(io::Error::new(io::ErrorKind::OutOfMemory, format!(
+                "La carpeta tiene demasiados elementos para verificarla de una vez: su registro necesitaría más de {} MB de memoria. Procesa sus subcarpetas por separado",
+                self.limit >> 20
+            )));
+        }
+        Ok(())
+    }
+    fn refund(&mut self, bytes: usize) {
+        self.used = self.used.saturating_sub(bytes);
+    }
+}
+
 fn changed() -> io::Error {
     io::Error::other("Los datos cambiaron durante la operación; se conservó su contenido")
 }
@@ -84,15 +154,17 @@ fn attributes(path: &Path) -> io::Result<BTreeMap<OsString, Vec<u8>>> {
         Err(error) => return Err(error.into()),
     };
     let mut result = BTreeMap::new();
+    // One read buffer; the snapshot keeps each value at its exact size. A
+    // truncated 64 KiB buffer would keep its capacity for every attribute of
+    // every entry (a SELinux label on each file).
+    let mut value = vec![0u8; 65536];
     for name in names[..length]
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
     {
         let name = OsStr::from_bytes(name);
-        let mut value = vec![0u8; 65536];
         let length = rustix::fs::lgetxattr(path, name, value.as_mut_slice())?;
-        value.truncate(length);
-        result.insert(name.to_owned(), value);
+        result.insert(name.to_owned(), value[..length].to_vec());
     }
     Ok(result)
 }
@@ -211,7 +283,7 @@ fn capture_with_policy(
         mount_id(path)?,
         destination,
         depth,
-        &mut BTreeMap::new(),
+        &mut Walk::new(),
         strict_metadata,
         &mut |_, _| Ok(()),
         None,
@@ -233,7 +305,7 @@ fn capture_controlled(
         mount_id(path)?,
         destination,
         0,
-        &mut BTreeMap::new(),
+        &mut Walk::new(),
         strict_metadata,
         progress,
         None,
@@ -246,7 +318,7 @@ fn capture_inner(
     mount: u64,
     destination: Option<&Path>,
     depth: usize,
-    hardlinks: &mut BTreeMap<(u64, u64), PathBuf>,
+    walk: &mut Walk,
     strict_metadata: bool,
     progress: &mut ProgressCallback<'_>,
     retained_output: Option<&mut Option<File>>,
@@ -257,6 +329,7 @@ fn capture_inner(
             "La carpeta supera el límite de profundidad",
         ));
     }
+    walk.charge(ENTRY_BYTES + path.file_name().map_or(0, |name| name.len()))?;
     let before = fs::symlink_metadata(path)?;
     if before.dev() != device || mount_id(path)? != mount {
         return Err(io::Error::other(
@@ -264,8 +337,20 @@ fn capture_inner(
         ));
     }
     let attrs = attributes(path)?;
+    walk.charge(
+        attrs
+            .iter()
+            .map(|(name, value)| ATTRIBUTE_BYTES + name.len() + value.len())
+            .sum::<usize>()
+            + if attrs.is_empty() {
+                0
+            } else {
+                ATTRIBUTE_NODE_BYTES
+            },
+    )?;
     let kind = if before.file_type().is_symlink() {
         let target = fs::read_link(path)?;
+        walk.charge(NAME_BYTES + target.as_os_str().len())?;
         if let Some(destination) = destination {
             std::os::unix::fs::symlink(&target, destination)?;
         }
@@ -277,6 +362,9 @@ fn capture_inner(
         }
         let source_path = anchored(&source_dir);
         let names = child_names(&source_path)?;
+        // The listing lives until the entries are compared again below.
+        let listed: usize = names.iter().map(|name| NAME_BYTES + name.len()).sum();
+        walk.charge(listed + if names.is_empty() { 0 } else { NODE_BYTES })?;
         if let Some(destination) = destination {
             fs::DirBuilder::new().mode(0o700).create(destination)?;
         }
@@ -291,18 +379,20 @@ fn capture_inner(
                     mount,
                     target.as_deref(),
                     depth + 1,
-                    hardlinks,
+                    walk,
                     strict_metadata,
                     progress,
                     None,
                 )?,
             );
         }
+        walk.charge(listed)?;
         if names != child_names(&source_path)?
             || !same_metadata(&before, &source_dir.metadata()?, true)
         {
             return Err(changed());
         }
+        walk.refund(2 * listed);
         Kind::Directory(children)
     } else if before.is_file() {
         // NONBLOCK prevents a raced replacement with a FIFO from hanging a worker.
@@ -313,7 +403,7 @@ fn capture_inner(
         if !same_metadata(&before, &source.metadata()?, true) {
             return Err(changed());
         }
-        let previous_link = hardlinks.get(&(before.dev(), before.ino())).cloned();
+        let previous_link = walk.hardlinks.get(&(before.dev(), before.ino())).cloned();
         let mut output = match destination {
             Some(destination) => {
                 let linked = match previous_link {
@@ -335,7 +425,14 @@ fn capture_inner(
                 if linked {
                     None
                 } else {
-                    hardlinks.insert((before.dev(), before.ino()), destination.to_path_buf());
+                    // Only a file with other names can be linked again. A link
+                    // added during the walk changes nlink and ctime, which the
+                    // checks after reading detect.
+                    if before.nlink() > 1 {
+                        walk.charge(LINK_BYTES + destination.as_os_str().len())?;
+                        walk.hardlinks
+                            .insert((before.dev(), before.ino()), destination.to_path_buf());
+                    }
                     Some(
                         OpenOptions::new()
                             .write(true)
@@ -859,7 +956,7 @@ pub(crate) fn transfer_checkpointed(
                 mount_id(&selected)?,
                 Some(&staged),
                 0,
-                &mut BTreeMap::new(),
+                &mut Walk::new(),
                 moving,
                 progress,
                 Some(&mut stage.payload),
@@ -1953,6 +2050,134 @@ mod tests {
             attributes(&source).unwrap(),
             attributes(&destination.join("file")).unwrap()
         );
+    }
+    /// What a capture accounts for covers the memory it really keeps and its
+    /// peak, measured by the test allocator, for several tree shapes. A tree
+    /// above the limit is refused before anything is published or removed.
+    #[test]
+    fn snapshot_memory_is_accounted_and_large_trees_are_refused_safely() {
+        use crate::test_support::{held, peak, reset_peak};
+        let root = tempfile::tempdir().unwrap();
+        // Mixed: folders of long names, links, a hard link and, where the
+        // filesystem allows it, an extended attribute on every file.
+        let tree = root.path().join("árbol");
+        let mut tagged = true;
+        for d in 0..30 {
+            let dir = tree.join(format!("carpeta {d:02}"));
+            fs::create_dir_all(&dir).unwrap();
+            for f in 0..60 {
+                let file = dir.join(format!("documento con un nombre largo {f:03}.txt"));
+                fs::write(&file, format!("{d} {f}")).unwrap();
+                tagged &= rustix::fs::lsetxattr(
+                    &file,
+                    "user.origen",
+                    b"descarga",
+                    rustix::fs::XattrFlags::empty(),
+                )
+                .is_ok();
+            }
+            symlink("documento con un nombre largo 000.txt", dir.join("enlace")).unwrap();
+        }
+        let linked = tree.join("carpeta 00/documento con un nombre largo 000.txt");
+        fs::hard_link(&linked, tree.join("duro")).unwrap();
+        let flat = root.path().join("plano");
+        fs::create_dir(&flat).unwrap();
+        for i in 0..5000 {
+            fs::write(flat.join(i.to_string()), "").unwrap();
+        }
+        let deep = root.path().join("hondo");
+        fs::create_dir_all((0..200).fold(deep.clone(), |path, i| path.join(i.to_string())))
+            .unwrap();
+        let measure = |tree: &Path, destination: Option<&Path>| {
+            let device = fs::metadata(tree).unwrap().dev();
+            let before = held();
+            let start = reset_peak();
+            let mut walk = Walk::new();
+            let snapshot = capture_inner(
+                tree,
+                device,
+                mount_id(tree).unwrap(),
+                destination,
+                0,
+                &mut walk,
+                true,
+                &mut |_, _| Ok(()),
+                None,
+            )
+            .unwrap();
+            let kept = (held() - before) as usize;
+            let highest = (peak() - start) as usize;
+            (snapshot, walk, kept, highest)
+        };
+        let copy = root.path().join("copia");
+        for (tree, destination) in [
+            (&tree, None),
+            (&tree, Some(copy.as_path())),
+            (&flat, None),
+            (&deep, None),
+        ] {
+            let (snapshot, walk, kept, highest) = measure(tree, destination);
+            eprintln!(
+                "{} {}: contabilizado {} B (pico {}), medido {kept} B (pico {highest})",
+                tree.display(),
+                if destination.is_some() {
+                    "con copia"
+                } else {
+                    "de verificación"
+                },
+                walk.used,
+                walk.peak
+            );
+            assert!(walk.used >= kept, "{} < {kept}", walk.used);
+            assert!(
+                walk.peak + WORKING_BYTES >= highest,
+                "{} < {highest}",
+                walk.peak
+            );
+            // The estimate stays close enough to mean something.
+            assert!(walk.used <= 3 * kept, "{} > 3 × {kept}", walk.used);
+            drop(snapshot);
+        }
+        if tagged {
+            // An attribute costs its size, not a 64 KiB read buffer.
+            let (_, walk, kept, _) = measure(&tree, None);
+            assert!(kept / 1830 < 2048, "{} B por entrada", kept / 1830);
+            assert!(walk.used >= kept);
+        } else {
+            crate::test_support::omitted(
+                "snapshot_memory_is_accounted_and_large_trees_are_refused_safely (atributos)",
+                "el sistema de archivos temporal no admite atributos user.*",
+                &[],
+            );
+        }
+        assert_eq!(
+            fs::metadata(copy.join("duro")).unwrap().ino(),
+            fs::metadata(copy.join("carpeta 00/documento con un nombre largo 000.txt"))
+                .unwrap()
+                .ino()
+        );
+
+        // Half the memory this tree needs: copy, move and permanent deletion
+        // are refused with an explanation and the original stays intact.
+        let device = fs::metadata(&tree).unwrap().dev();
+        let original = capture(&tree, device, None, 0).unwrap();
+        SNAPSHOT_LIMIT.set(Some(measure(&tree, None).1.used / 2 + WORKING_BYTES));
+        for moving in [false, true] {
+            let destination = root.path().join(format!("destino {moving}"));
+            fs::create_dir(&destination).unwrap();
+            let error =
+                transfer_with_checkpoint(&tree, &destination, moving, || Ok(())).unwrap_err();
+            assert!(error.contains("demasiados elementos"), "{error}");
+            assert!(error.contains("se conservó el origen"), "{error}");
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        }
+        let core = app(root.path());
+        let error = core
+            .call("permanentDelete", json!([[tree], {"confirm":true}]))
+            .unwrap_err();
+        assert!(error.contains("demasiados elementos"), "{error}");
+        SNAPSHOT_LIMIT.set(None);
+        verify_source(&original, &capture(&tree, device, None, 0).unwrap(), false).unwrap();
     }
     #[test]
     fn delete_requires_confirmation_and_validates_the_whole_batch() {

@@ -157,6 +157,7 @@
       card.append(el('progress'), el('div', 'transfer-count'), el('p', 'transfer-state'), el('p', 'transfer-current transfer-path'));
       updateProgress(card, job);
       if (job.error) { const error = el('p', 'transfer-error', job.error); error.setAttribute('role', 'alert'); card.append(error); }
+      if (job.notice) card.append(el('p', 'transfer-note', job.notice));
       const warnings = job.results?.flatMap(result => result.metadataWarnings || []) || [];
       if (warnings.length) card.append(el('p', 'transfer-muted', warnings.slice(0, 4).join(' · ')));
       if (job.conflict && job.state === 'conflict') card.append(conflictView(job));

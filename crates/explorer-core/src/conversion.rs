@@ -504,7 +504,7 @@ mod tests {
 
     #[test]
     fn real_image_codecs_preserve_original_and_publish_new_names() {
-        if program("magick").is_none() {
+        if !crate::test_support::tools("conversion::real_image_codecs", &["magick"]) {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -560,6 +560,10 @@ mod tests {
 
     #[test]
     fn real_media_conversion_covers_formats_and_audio_extraction() {
+        if !crate::test_support::tools("conversion::real_media_conversion", &["ffmpeg", "ffprobe"])
+        {
+            return;
+        }
         let (Some(ffmpeg), Some(ffprobe)) = (program("ffmpeg"), program("ffprobe")) else {
             return;
         };

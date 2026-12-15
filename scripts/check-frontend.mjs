@@ -1,4 +1,6 @@
 import './check-assets.mjs';
+import './check-delegation.mjs';
+import './check-cloud-sync.mjs';
 import './check-network-management.mjs';
 import './check-quick-preview.mjs';
 import './check-transfers-ui.mjs';
@@ -13,7 +15,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
-for(const file of ['cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
+for(const file of ['escape.js','delegation.js','cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html','file-conversion.js','visual-comparison.js'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
@@ -38,6 +40,8 @@ const context = vm.createContext({ console:{...console,warn(){}}, document, Uint
   __TAURI__:{ core:{ async invoke(command, payload){ calls.push({command,payload}); if(nativeFailure)return {ok:0,error:'native failure'}; if(payload?.method==='imageBytes')return {ok:1,base64:'YWJj',mime:'image/jpeg'}; return {ok:1}; } }, event:{ async listen(){throw Error('Explorer events must be scoped to the current window');}, async emit(name,payload){emitted.push({name,payload});} }, window:{getCurrentWindow:()=>nativeWindow, async getAllWindows(){return [nativeWindow];}} },
 });
 context.window=context;
+vm.runInContext(read('frontend/escape.js'), context);
+vm.runInContext(read('frontend/delegation.js'), context);
 vm.runInContext(read('frontend/bridge.js'), context);
 vm.runInContext(read('frontend/icons.js'), context);
 const api=context.api;
@@ -357,7 +361,8 @@ api.netScan=async()=>[
 await context.scanNet();
 assert.equal(document.getElementById('nHost').value,'original-server','Discovering servers must not silently replace the selected server');
 assert.equal(document.getElementById('nPass').value,'original-password','Discovery alone must not discard a typed password');
-assert.match(document.getElementById('netStatus').innerHTML,/useServer\(1\)/,'Every server needs a selectable result');
+assert.match(document.getElementById('netStatus').innerHTML,/data-net-server="1"[^>]*data-on-click="useServer"/,'Every server needs a selectable result');
+assert.doesNotMatch(document.getElementById('netStatus').innerHTML,/\son[a-z]+=/,'Server results carry data attributes, not inline handlers');
 assert(!document.getElementById('netStatus').innerHTML.includes('<img'),'Discovered names cannot inject markup');
 context.useServer(1);
 assert.equal(document.getElementById('nHost').value,'192.0.2.20');
@@ -651,7 +656,9 @@ await context.newFolder();
 assert.equal(cancelledMkdirCalls,0,'Cancel must not create a directory');
 
 // Both renderers must share the same escaping behavior.
-const photoContext=vm.createContext({...context,window:null});photoContext.window=photoContext;
+const photoContext=vm.createContext({...context,window:null,Delegation:undefined});photoContext.window=photoContext;
+vm.runInContext(read('frontend/escape.js'),photoContext);
+vm.runInContext(read('frontend/delegation.js'),photoContext);
 vm.runInContext(scriptOf('photos.html').replace('init().catch(showAppError);',''),photoContext);
 for(const value of hostileNames)assert.equal(photoContext.esc(value),context.esc(value));
 let observerCallback, thumbRequests=0;
