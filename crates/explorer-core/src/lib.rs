@@ -29,6 +29,8 @@ mod quick_preview;
 pub mod search;
 mod sshfs;
 mod storage;
+#[cfg(test)]
+mod test_support;
 mod tool_registry;
 mod transfers;
 pub mod visual_compare;
@@ -39,6 +41,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+/// Version of this crate. It follows its own API changes, not the application
+/// version (see docs/VERSIONES.md); diagnostics report both.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Carpeta propia dentro de ~/.config y ~/.cache.
 pub const APP_DIR: &str = "tanatl";
@@ -69,20 +75,47 @@ pub struct ExplorerCore {
 
 impl ExplorerCore {
     pub fn new() -> Result<Self, String> {
-        let home = dirs::home_dir().ok_or("La carpeta personal no está disponible")?;
-        let config =
-            app_dir(&dirs::config_dir().ok_or("La carpeta de configuración no está disponible")?);
-        let cache = app_dir(&dirs::cache_dir().ok_or("La carpeta de caché no está disponible")?);
+        let (home, config, cache) = default_dirs()?;
         Self::with_dirs(home, config, cache)
     }
 
+    /// Core for `--mount-network-at-login`. It mounts saved servers only: it never
+    /// takes, recovers or waits for the transfer journal of the user's windows.
+    pub fn for_network_login() -> Result<Self, String> {
+        let (home, config, cache) = default_dirs()?;
+        Self::with_dirs_for_network_login(home, config, cache)
+    }
+
+    pub fn with_dirs_for_network_login(
+        home: PathBuf,
+        config: PathBuf,
+        cache: PathBuf,
+    ) -> Result<Self, String> {
+        Self::build(home, config, cache, |history, _| {
+            Ok(transfers::TransferManager::detached(history))
+        })
+    }
+
     pub fn with_dirs(home: PathBuf, config: PathBuf, cache: PathBuf) -> Result<Self, String> {
+        Self::build(home, config, cache, |history, config| {
+            transfers::TransferManager::open(history, Some(config.join("transfers")))
+        })
+    }
+
+    fn build(
+        home: PathBuf,
+        config: PathBuf,
+        cache: PathBuf,
+        transfers: impl FnOnce(
+            Arc<history::History>,
+            &Path,
+        ) -> Result<transfers::TransferManager, String>,
+    ) -> Result<Self, String> {
         for dir in [&config, &cache] {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let history = Arc::new(history::History::default());
-        let transfers =
-            transfers::TransferManager::open(history.clone(), Some(config.join("transfers")))?;
+        let transfers = transfers(history.clone(), &config)?;
         let resources = performance::Resources::default();
         resources.watch_transfer(transfers.activity());
         if let Ok(settings) = storage::load(&config, "settings", Value::Null) {
@@ -159,6 +192,12 @@ impl ExplorerCore {
         }
         if let Some(result) = network_keys::call(self, method, args) {
             return result;
+        }
+        if method == "indexPrivacyCriteria" {
+            return Ok(intelligence::privacy_criteria());
+        }
+        if method == "semanticProviderIdentity" {
+            return intelligence::provider_identity();
         }
         if method == "undoStatus" {
             return Ok(self.history.status());
@@ -365,6 +404,14 @@ impl ExplorerCore {
         }
         Err(format!("Operación no disponible: {method}"))
     }
+}
+
+fn default_dirs() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let home = dirs::home_dir().ok_or("La carpeta personal no está disponible")?;
+    let config =
+        app_dir(&dirs::config_dir().ok_or("La carpeta de configuración no está disponible")?);
+    let cache = app_dir(&dirs::cache_dir().ok_or("La carpeta de caché no está disponible")?);
+    Ok((home, config, cache))
 }
 
 /// Carpeta de la aplicación dentro de `base`, migrando la de Fluent Explorer.

@@ -212,6 +212,9 @@ pub(crate) struct Item {
     pub(crate) proof: Option<Identity>,
     pub(crate) digest: Option<[u8; 32]>,
     pub(crate) target: Option<PathBuf>,
+    /// The private stage and its witness link were removed after completion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) witness_released: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ledger {
@@ -263,6 +266,7 @@ impl Ledger {
                         proof: None,
                         digest: None,
                         target: None,
+                        witness_released: false,
                     },
                 )
             })
@@ -322,8 +326,19 @@ impl Item {
                 .push((phase, chrono::Utc::now().timestamp_millis()));
         }
     }
-    /// Only release our hard link after the completed item is durable. An
-    /// unrecognised name or an extra directory entry is left for inspection.
+    /// Whether a completed item may still own a private stage with a witness link.
+    pub(crate) fn witness_pending(&self) -> bool {
+        self.phase == Phase::Completed
+            && !self.witness_released
+            && self.stage.is_some()
+            && self.proof.is_some()
+    }
+    /// Only release our hard links after the completed item is durable. Links
+    /// are removed only while they are the published object itself, so its
+    /// content stays reachable through the destination name. An unrecognised
+    /// entry is left in place for inspection (the final `rmdir` refuses a
+    /// non-empty folder). Every step is idempotent: a release interrupted at any
+    /// point can be repeated.
     pub(crate) fn release_witness(&self, parent: &File) -> io::Result<()> {
         let (Some(name), Some(expected), Some(target), Some(proof)) =
             (&self.stage, &self.stage_identity, &self.target, &self.proof)
@@ -333,25 +348,46 @@ impl Item {
         if target.file_name().is_none_or(|n| target != Path::new(n)) {
             return Err(io::Error::other("Destino de testigo inválido"));
         }
-        let directory = self.checked_stage(parent)?;
-        if !expected.directory_matches(&Identity::fd(&directory)?) {
-            return Err(io::Error::other("Cambió el directorio testigo"));
+        let directory = match self.checked_stage(parent) {
+            Ok(directory) => directory,
+            // Already removed by an earlier, interrupted release.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let published = || -> io::Result<Identity> {
+            let published = Identity::at(parent, target.as_os_str())?;
+            if !published.object(proof) {
+                return Err(io::Error::other(
+                    "El destino ya no es el archivo publicado; el testigo conserva su contenido",
+                ));
+            }
+            Ok(published)
+        };
+        for link in ["payload", ".tanatl-witness"] {
+            match Identity::at(&directory, link.as_ref()) {
+                Ok(id) if id.object(&published()?) => {
+                    rustix::fs::unlinkat(&directory, link, AtFlags::empty())?;
+                    directory.sync_all()?;
+                    super::inject_crash_at("WitnessUnlinked");
+                }
+                Ok(_) => return Err(io::Error::other("El destino y el testigo ya no coinciden")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
-        let witness = Identity::at(&directory, ".tanatl-witness".as_ref())?;
-        if !proof.object(&witness)
-            || witness != Identity::at(parent, target.as_os_str())?
-            || witness.modified != proof.modified
-            || witness.bytes != proof.bytes
-        {
-            return Err(io::Error::other("El destino y el testigo ya no coinciden"));
-        }
-        rustix::fs::unlinkat(&directory, ".tanatl-witness", AtFlags::empty())?;
-        directory.sync_all()?;
         if !expected.directory_matches(&Identity::at(parent, name.as_os_str())?) {
             return Err(io::Error::other("Cambió el nombre de la carpeta testigo"));
         }
-        rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
-        parent.sync_all()
+        rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|e| {
+            if e == rustix::io::Errno::NOTEMPTY {
+                io::Error::other("La carpeta de recuperación contiene archivos ajenos")
+            } else {
+                e.into()
+            }
+        })?;
+        parent.sync_all()?;
+        super::inject_crash_at("WitnessReleased");
+        Ok(())
     }
     fn checked_stage(&self, parent: &File) -> io::Result<File> {
         let name = self

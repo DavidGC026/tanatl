@@ -198,6 +198,13 @@ impl Run {
             .ok_or_else(invalid)?;
         let rule: Rule = serde_json::from_value(row["rule"].clone()).map_err(io::Error::other)?;
         if self.automatic {
+            let prefs =
+                storage::load(config, "tool-registry", json!({})).map_err(io::Error::other)?;
+            if prefs["automation"] == false {
+                return Err(io::Error::other(
+                    "Herramienta de automatización desactivada",
+                ));
+            }
             triggers::validate(row).map_err(io::Error::other)?;
         }
         let parent = path.parent().ok_or_else(invalid)?;

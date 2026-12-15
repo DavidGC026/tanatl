@@ -115,8 +115,25 @@ fn open_devices(app: &tauri::AppHandle, uris: Vec<String>) {
 }
 
 #[tauri::command]
-fn take_open_requests(requests: State<'_, OpenRequests>) -> Vec<String> {
+fn take_open_requests(window: WebviewWindow, requests: State<'_, OpenRequests>) -> Vec<String> {
+    if !windows::is_explorer(window.label()) {
+        return Vec::new();
+    }
     std::mem::take(&mut *requests.0.lock().unwrap())
+}
+
+fn calls_allowed(label: &str, method: &str, args: &Value) -> bool {
+    if windows::is_explorer(label) {
+        return true;
+    }
+    label.starts_with("photos-")
+        && match method {
+            "loadCfg" | "saveCfg" => args[0] == "settings",
+            "stat" | "scanImages" | "listImages" | "getSortedList" | "displayImage"
+            | "getThumb" | "imageAnimation" | "imageBytes" | "trash" | "permanentDelete"
+            | "copyFile" | "logClient" | "reportViewer" => true,
+            _ => false,
+        }
 }
 
 #[tauri::command]
@@ -126,6 +143,12 @@ async fn backend_call(
     method: String,
     args: Value,
 ) -> Result<Value, String> {
+    if !args.is_array() || !calls_allowed(window.label(), &method, &args) {
+        return Err("Comando no permitido en esta ventana o argumentos inválidos".into());
+    }
+    if method == "appInfo" {
+        return Ok(app_info());
+    }
     if method == "resourcePolicy" {
         let core = runtime.core.clone();
         let windows = window
@@ -323,77 +346,86 @@ async fn backend_call(
                 } else {
                     Priority::Active
                 };
-            let result = core
-                .resources
-                .acquire(priority, &paths, Some(&run.cancel))
-                .and_then(|_permit| {
-                    run.running();
-                    if mode == "archiveExtract" {
-                        let value = core.extract_archive(&git_options, &run.cancel)?;
-                        if value["ok"] == 0 {
-                            return Err(value["error"]
-                                .as_str()
-                                .unwrap_or("No se pudo extraer")
-                                .to_owned());
-                        }
-                        Ok(value)
-                    } else if mode == "connectionMount" {
-                        explorer_core::connections::profile_task(
-                            &core,
-                            "connectionMount",
-                            &git_options,
-                            Some(run.cancel.clone()),
-                        )
-                    } else if mode == "tailnet" {
-                        explorer_core::connections::task(&core, &git_options, &run.cancel)
-                    } else if mode == "gitOperation" {
-                        explorer_core::git::operate(&core, &root, &git_options, &run.cancel)
-                    } else if let Some(spec) = rule.as_ref() {
-                        explorer_core::automation::simulate(
-                            &core,
-                            spec,
-                            &run.cancel,
-                            |scanned, matched| run.count_progress(scanned as u64, matched as u64),
-                        )
-                    } else if index_tool {
-                        explorer_core::intelligence::run(
-                            &core,
-                            &mode,
-                            &root,
-                            &git_options,
-                            &run.cancel,
-                            |scanned, indexed| run.count_progress(scanned as u64, indexed as u64),
-                        )
-                    } else if mode.starts_with("index") {
-                        explorer_core::folder_index::run_with_progress(
-                            &core,
-                            &mode,
-                            &root,
-                            other.as_deref().unwrap_or_default(),
-                            &run.cancel,
-                            |directories, changes| {
-                                run.count_progress(directories as u64, changes as u64)
-                            },
-                        )
-                    } else if mode == "visualCompare" {
-                        let right = other.as_deref().ok_or("Selecciona dos archivos")?;
-                        explorer_core::visual_compare::run(
-                            &root,
-                            Path::new(right),
-                            core.resources.budget().preview_side,
-                            page,
-                            &run.cancel,
-                        )
-                    } else {
-                        explorer_core::analysis::run_with_progress(
-                            &mode,
-                            &root,
-                            other.as_deref().map(Path::new),
-                            &run.cancel,
-                            |done, total| run.hash_progress(done, total),
-                        )
+            // Waiting for a remote peer uses the network budget, not a local slot.
+            let remote_wait = matches!(mode.as_str(), "tailnet" | "connectionMount")
+                || (mode == "gitOperation"
+                    && matches!(
+                        git_options["action"].as_str(),
+                        Some("fetch" | "pull" | "push" | "clone")
+                    ));
+            let permit = if remote_wait {
+                core.resources.acquire_network(&paths, Some(&run.cancel))
+            } else {
+                core.resources.acquire(priority, &paths, Some(&run.cancel))
+            };
+            let result = permit.and_then(|_permit| {
+                run.running();
+                if mode == "archiveExtract" {
+                    let value = core.extract_archive(&git_options, &run.cancel)?;
+                    if value["ok"] == 0 {
+                        return Err(value["error"]
+                            .as_str()
+                            .unwrap_or("No se pudo extraer")
+                            .to_owned());
                     }
-                });
+                    Ok(value)
+                } else if mode == "connectionMount" {
+                    explorer_core::connections::profile_task(
+                        &core,
+                        "connectionMount",
+                        &git_options,
+                        Some(run.cancel.clone()),
+                    )
+                } else if mode == "tailnet" {
+                    explorer_core::connections::task(&core, &git_options, &run.cancel)
+                } else if mode == "gitOperation" {
+                    explorer_core::git::operate(&core, &root, &git_options, &run.cancel)
+                } else if let Some(spec) = rule.as_ref() {
+                    explorer_core::automation::simulate(
+                        &core,
+                        spec,
+                        &run.cancel,
+                        |scanned, matched| run.count_progress(scanned as u64, matched as u64),
+                    )
+                } else if index_tool {
+                    explorer_core::intelligence::run(
+                        &core,
+                        &mode,
+                        &root,
+                        &git_options,
+                        &run.cancel,
+                        |scanned, indexed| run.count_progress(scanned as u64, indexed as u64),
+                    )
+                } else if mode.starts_with("index") {
+                    explorer_core::folder_index::run_with_progress(
+                        &core,
+                        &mode,
+                        &root,
+                        other.as_deref().unwrap_or_default(),
+                        &run.cancel,
+                        |directories, changes| {
+                            run.count_progress(directories as u64, changes as u64)
+                        },
+                    )
+                } else if mode == "visualCompare" {
+                    let right = other.as_deref().ok_or("Selecciona dos archivos")?;
+                    explorer_core::visual_compare::run(
+                        &root,
+                        Path::new(right),
+                        core.resources.budget().preview_side,
+                        page,
+                        &run.cancel,
+                    )
+                } else {
+                    explorer_core::analysis::run_with_progress(
+                        &mode,
+                        &root,
+                        other.as_deref().map(Path::new),
+                        &run.cancel,
+                        |done, total| run.hash_progress(done, total),
+                    )
+                }
+            });
             let cancelled = result.is_err() && run.cancel.load(Ordering::Relaxed);
             let detail = result
                 .as_ref()
@@ -453,7 +485,7 @@ async fn backend_call(
     let refresh_rules = matches!(
         method.as_str(),
         "automationMode" | "automationSave" | "automationRemove"
-    );
+    ) || (method == "setToolEnabled" && args[0] == "automation");
     let precache = matches!(method.as_str(), "memoryCacheFolder" | "memorySyncFolder");
     let guard = if precache {
         // Background pre-caching releases the core decoder between images.
@@ -494,8 +526,8 @@ fn search_start(
     query: String,
     opts: Option<Value>,
 ) -> Result<(), String> {
-    if !PathBuf::from(&root).is_absolute() {
-        return Err("La búsqueda necesita una ruta de carpeta absoluta".into());
+    if !windows::is_explorer(window.label()) || !PathBuf::from(&root).is_absolute() {
+        return Err("La búsqueda necesita una ventana de exploración y una ruta absoluta".into());
     }
     let runtime = runtime.inner().clone();
     let opts = opts.unwrap_or(Value::Null);
@@ -566,12 +598,16 @@ fn search_start(
 
 #[tauri::command]
 async fn open_photos(
+    owner: WebviewWindow,
     app: tauri::AppHandle,
     runtime: State<'_, Arc<Runtime>>,
     folder: String,
     image: String,
     sorted: Vec<String>,
 ) -> Result<Value, String> {
+    if !windows::is_explorer(owner.label()) {
+        return Err("Abre el visor desde una ventana del explorador".into());
+    }
     let label = format!(
         "photos-{}",
         runtime.next_photo.fetch_add(1, Ordering::Relaxed)
@@ -611,10 +647,14 @@ async fn open_photos(
 
 #[tauri::command]
 fn open_window(
+    owner: WebviewWindow,
     app: tauri::AppHandle,
     runtime: State<'_, Arc<Runtime>>,
     folder: String,
 ) -> Result<String, String> {
+    if !windows::is_explorer(owner.label()) {
+        return Err("Abre una ventana desde el explorador".into());
+    }
     runtime.open_window(&app, &folder)
 }
 
@@ -635,6 +675,27 @@ fn smoke_report(app: tauri::AppHandle, report: Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Version and build identity for diagnostics and bug reports.
+fn app_info() -> Value {
+    json!({
+        "ok": 1,
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("TANATL_COMMIT"),
+        "core": explorer_core::VERSION,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+    })
+}
+
+fn local_navigation(url: &url::Url) -> bool {
+    let host = url.host_str();
+    let scheme = url.scheme();
+    (scheme == "tauri" && host == Some("localhost"))
+        || (scheme == "http" && host == Some("tauri.localhost") && url.port().is_none())
+        || (cfg!(debug_assertions)
+            && scheme == "http"
+            && matches!(host, Some("localhost" | "127.0.0.1")))
+}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
         println!(
@@ -648,6 +709,27 @@ fn main() {
     // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
     // ventana con su lanzador sin importar cómo se haya llamado el binario.
     gtk::glib::set_prgname(Some("com.dvguzman.tanatl"));
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        let info = app_info();
+        println!(
+            "Tanatl {} ({}, núcleo {}, {})",
+            info["version"].as_str().unwrap_or(""),
+            info["commit"].as_str().unwrap_or(""),
+            info["core"].as_str().unwrap_or(""),
+            info["profile"].as_str().unwrap_or("")
+        );
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--mount-network-at-login"))
+    {
+        // Lightweight core: it never takes the transfer journal of the windows.
+        match ExplorerCore::for_network_login().and_then(|core| core.mount_network_at_login()) {
+            Ok(()) => (),
+            Err(e) => eprintln!("Tanatl: {e}"),
+        }
+        return;
+    }
     let core = {
         #[cfg(any(debug_assertions, feature = "qa"))]
         if let Ok(root) = std::env::var("FLUENT_SMOKE_ROOT") {
@@ -660,14 +742,6 @@ fn main() {
         ExplorerCore::new()
     }
     .expect("No se pudieron preparar las carpetas de Tanatl");
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--mount-network-at-login"))
-    {
-        if let Err(e) = core.mount_network_at_login() {
-            eprintln!("Tanatl: {e}");
-        }
-        return;
-    }
     let runtime = Arc::new(Runtime {
         core: Arc::new(core),
         videos: video::Videos::default(),
@@ -747,10 +821,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
-                .on_navigation(|_, url| {
-                    url.scheme() == "tauri"
-                        || matches!(url.host_str(), Some("tauri.localhost" | "localhost"))
-                })
+                .on_navigation(|_, url| local_navigation(url))
                 .build(),
         )
         .on_window_event(|window, event| {
@@ -789,7 +860,9 @@ fn main() {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && std::env::var_os("FLUENT_SMOKE_REPORT").is_some()
             {
-                let script = if std::env::var_os("FLUENT_DRAG_QA").is_some() {
+                let script = if std::env::var_os("TANATL_WINDOW_CYCLES_QA").is_some() {
+                    include_str!("../../tests/window-cycles.js")
+                } else if std::env::var_os("FLUENT_DRAG_QA").is_some() {
                     include_str!("../../tests/drag.js")
                 } else if std::env::var_os("FLUENT_PREVIEW").is_some() {
                     include_str!("../../tests/preview.js")
@@ -815,4 +888,42 @@ fn main() {
     builder
         .run(tauri::generate_context!())
         .expect("No se pudo iniciar Tanatl");
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn viewer_cannot_use_explorer_process_launch_or_credentials() {
+        assert!(calls_allowed("photos-1", "getThumb", &json!([])));
+        assert!(calls_allowed(
+            "photos-1",
+            "saveCfg",
+            &json!(["settings", {}])
+        ));
+        for method in [
+            "desktopTool",
+            "openTerminal",
+            "analyzeFiles",
+            "netServers",
+            "automationRun",
+        ] {
+            assert!(!calls_allowed("photos-1", method, &json!([])));
+            assert!(calls_allowed("explorer-1", method, &json!([])));
+        }
+        assert!(!calls_allowed(
+            "photos-1",
+            "loadCfg",
+            &json!(["connections"])
+        ));
+        assert!(local_navigation(
+            &url::Url::parse("tauri://localhost/explorer.html").unwrap()
+        ));
+        assert!(!local_navigation(
+            &url::Url::parse("https://tauri.localhost/explorer.html").unwrap()
+        ));
+        assert!(!local_navigation(
+            &url::Url::parse("tauri://externo.invalid/explorer.html").unwrap()
+        ));
+    }
 }

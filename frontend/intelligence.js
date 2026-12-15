@@ -47,8 +47,9 @@ export async function show(ctx,initialFolder,mode,compare,state={}) {
       const option=el('option',title);option.value=id;model.append(option);
     }
     model.value=state.model || models[0][0];
-    ctx.status('Proveedor Ollama en 127.0.0.1:11434. Los fragmentos de la carpeta seleccionada se envían a esa instancia. Usa una instancia local de confianza.');
+    ctx.status('Proveedor Ollama en 127.0.0.1:11434. Antes de enviar fragmentos, Tanatl comprueba qué programa escucha en ese puerto; si no puede identificarlo como Ollama, te lo pregunta.');
   }
+  if(!scanImages)body.append(privacyCriteria(active));
   const snapshot=()=>({folder,exclusions:exclusions.value,threshold:threshold?.value,query:query?.value,model:model?.value});
   let working=false;
   async function task(operation) {
@@ -57,14 +58,18 @@ export async function show(ctx,initialFolder,mode,compare,state={}) {
     working=true;
     listing.replaceChildren();
     try {
+      const consent=semantic&&operation!=='remove'?await providerConsent():undefined;
+      if(consent===null || !active())return;
       const answer=await ctx.startTask(id=>api.analyzeFiles(id,mode,folder,{operation,
         query:settings.query || '',model:settings.model || '',threshold:threshold?.valueAsNumber ?? 10,
-        exclude:settings.exclusions.split(',').map(n=>n.trim()).filter(Boolean)}),
+        exclude:settings.exclusions.split(',').map(n=>n.trim()).filter(Boolean),
+        ...(consent?{providerConsent:consent}:{})}),
         {background:operation==='build'});
       if(!answer || !active())return;
       if(operation==='build'){
         listing.append(el('p',answer.total+' archivos en el índice · '+answer.updated+' actualizados · '+answer.omitted+' omitidos'));
         if(answer.provider)listing.append(el('p',answer.provider));
+        if(answer.providerIdentity)listing.append(el('p','Servicio: '+answer.providerIdentity));
       } else if(operation==='remove'){
         listing.append(el('p','Índice eliminado.'));
       } else if(scanImages){
@@ -104,6 +109,40 @@ export async function show(ctx,initialFolder,mode,compare,state={}) {
     if(await uiConfirm('¿Eliminar el índice de '+folder+'? Los archivos se conservan.',{title:titles[mode]}))await task('remove');
   });
   body.append(listing);
+}
+
+// Fragments go only to a listener the core identified as Ollama. Otherwise the
+// user sees who is listening and may accept that exact socket for one task.
+// Returns undefined when verified, the socket key when accepted, null when declined.
+async function providerConsent(){
+  const id=await api.semanticProviderIdentity();
+  if(id?.ok===0)throw Error(id.error);
+  if(id.verified)return undefined;
+  const accepted=await uiConfirm('Tanatl no pudo verificar que el servicio de 127.0.0.1:11434 sea Ollama.\n\n'+
+    'Escucha: '+id.description+'\n\n'+
+    'Si es un túnel, un proxy o un contenedor, los fragmentos de tus documentos podrían salir de este equipo. '+
+    '¿Enviarlos a este servicio sólo durante esta tarea?',{title:'Servicio de embeddings sin verificar'});
+  return accepted?id.key:null;
+}
+
+// Criteria from the core, shown as plain text so the user can review them.
+function privacyCriteria(active){
+  const box=el('details',undefined,'tools-privacy');
+  box.append(el('summary','Qué no se indexa'));
+  api.indexPrivacyCriteria().then(c=>{
+    if(c?.ok===0)throw Error(c.error);
+    if(!active() || !c)return;
+    const list=el('ul');
+    const item=text=>list.append(el('li',text));
+    item(c.hidden);
+    item('Nombres: '+c.names.join(', '));
+    item('Nombres que contienen: '+c.nameParts.join(', '));
+    item('Nombres que empiezan por: '+c.namePrefixes.join(', '));
+    item('Extensiones: '+c.extensions.map(e=>'.'+e).join(', '));
+    for(const rule of c.content)item(rule);
+    box.append(el('p',c.guarantee),list,el('p',c.action+' Usa «Excluir nombres» para omitir otras carpetas.'));
+  }).catch(error=>box.append(el('p','No se pudieron cargar los criterios · '+(error?.message||error))));
+  return box;
 }
 
 function details(file){

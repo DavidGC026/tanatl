@@ -36,6 +36,9 @@ jobs:
     defaults:
       run:
         working-directory: crates/explorer-core
+    env:
+      # Installed below: their tests must run here, never be omitted (H3).
+      TANATL_REQUIRE_TOOLS: pdfinfo,pdftoppm
     steps:
       - uses: actions/checkout@v5
       - name: Librerías de GLib y SQLite, y herramientas que usan las pruebas
@@ -54,7 +57,22 @@ jobs:
           workspaces: crates/explorer-core
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - name: Pruebas del núcleo
+        run: |
+          export TANATL_SKIP_REPORT="$RUNNER_TEMP/omitidas.txt"
+          : > "$TANATL_SKIP_REPORT"
+          cargo test --locked
+      - name: Pruebas omitidas por herramientas ausentes
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Pruebas omitidas por herramientas ausentes"
+            if [ -s "$RUNNER_TEMP/omitidas.txt" ]; then
+              sort -u "$RUNNER_TEMP/omitidas.txt" | sed 's/^/- /'
+            else
+              echo "Ninguna."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: |
           bwrap --help | grep -F -- '--bind-fd'
           bwrap --help | grep -F -- '--ro-bind-fd'

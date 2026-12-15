@@ -97,11 +97,20 @@ impl Budget {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Reads, decodes and analysis: one CPU and one storage slot.
+    Local,
+    /// A converter: a local slot plus its encoder threads and memory.
+    Conversion,
+    /// Waiting for a remote peer: only a network slot.
+    Network,
+}
 struct Waiter {
     id: u64,
     priority: Priority,
     remote: bool,
-    conversion: bool,
+    kind: Kind,
     exclusive: Option<String>,
 }
 impl Waiter {
@@ -134,6 +143,7 @@ struct State {
     reserved_mib: usize,
     exclusive: Vec<String>,
     remote: usize,
+    network_waits: usize,
     next: u64,
     waiting: VecDeque<Waiter>,
 }
@@ -234,10 +244,15 @@ impl State {
         let mut cpu = self.active + self.extra_threads + 1;
         let mut storage = self.active + 1;
         let mut network = self.remote + usize::from(remote);
-        for next in self.waiting.iter().filter(|w| self.eligible(w, b)) {
+        // Network waits hold neither a CPU nor a storage slot.
+        for next in self
+            .waiting
+            .iter()
+            .filter(|w| w.kind != Kind::Network && self.eligible(w, b))
+        {
             storage += 1;
             network += usize::from(next.remote);
-            cpu += if next.conversion {
+            cpu += if next.kind == Kind::Conversion {
                 next.budget(b).encoder_threads.max(1)
             } else {
                 1
@@ -249,11 +264,19 @@ impl State {
         true
     }
     fn eligible(&self, w: &Waiter, b: Budget) -> bool {
+        if w.kind == Kind::Network {
+            return self.network_waits < b.network;
+        }
         let b = w.budget(b);
-        self.active < b.storage
-            && self.active + self.extra_threads < b.cpu
+        // With more than one slot, non-interactive work leaves one free so a
+        // long analysis never delays thumbnails and previews. A single-slot
+        // profile (Light, or any profile under pressure) keeps its real limit.
+        let reserve =
+            usize::from(w.priority != Priority::Interactive && b.storage > 1 && b.cpu > 1);
+        self.active + reserve < b.storage
+            && self.active + self.extra_threads + reserve < b.cpu
             && (!w.remote || self.remote < b.network)
-            && (!w.conversion
+            && (w.kind != Kind::Conversion
                 || (self.conversions < b.conversion_jobs
                     && self.active + self.extra_threads + b.encoder_threads <= b.cpu
                     && (self.conversions == 0
@@ -265,6 +288,15 @@ impl State {
                         .as_ref()
                         .is_some_and(|id| self.exclusive.contains(id))))
     }
+}
+/// Physical memory or this process's cgroup limit, whichever is lower. Read
+/// once: it bounds structures whose limit must not change while they grow.
+pub(crate) fn memory_ceiling_mib() -> Option<u64> {
+    static CEILING: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CEILING.get_or_init(|| {
+        let hw = linux::sample();
+        hw.memory_limit_mib.into_iter().chain(hw.total_mib).min()
+    })
 }
 pub struct Resources {
     state: Mutex<State>,
@@ -293,6 +325,7 @@ impl Default for Resources {
                 reserved_mib: 0,
                 exclusive: Vec::new(),
                 remote: 0,
+                network_waits: 0,
                 next: 0,
                 waiting: VecDeque::new(),
             }),
@@ -303,15 +336,20 @@ impl Default for Resources {
 pub struct Permit<'a> {
     manager: &'a Resources,
     remote: bool,
-    conversion: bool,
+    kind: Kind,
     exclusive: Option<String>,
     pub budget: Budget,
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut s = self.manager.state.lock().unwrap();
+        if self.kind == Kind::Network {
+            s.network_waits -= 1;
+            self.manager.wake.notify_all();
+            return;
+        }
         s.active -= 1;
-        if self.conversion {
+        if self.kind == Kind::Conversion {
             s.conversions -= 1;
             s.extra_threads -= self.budget.encoder_threads - 1;
             s.reserved_mib -= self.budget.conversion_memory_mib;
@@ -396,7 +434,7 @@ impl Resources {
             id: 0,
             priority: Priority::Background,
             remote,
-            conversion: false,
+            kind: Kind::Local,
             exclusive: None,
         };
         let budget = s.effective().1;
@@ -414,7 +452,7 @@ impl Resources {
             budget: w.budget(budget),
             exclusive: None,
             remote,
-            conversion: false,
+            kind: Kind::Local,
         })
     }
     pub(crate) fn defer_refresh(&self) -> bool {
@@ -452,7 +490,7 @@ impl Resources {
             budget.refresh_indexes = false;
         }
         json!({"profile":s.preference,"effective":id,"limited":s.constrained,"hardware":s.hw,"storageType":storage,
-               "budget":budget,"active":s.active,"waiting":s.waiting.len()})
+               "budget":budget,"active":s.active,"networkActive":s.network_waits,"waiting":s.waiting.len()})
     }
     pub fn acquire(
         &self,
@@ -460,7 +498,19 @@ impl Resources {
         paths: &[&Path],
         cancel: Option<&AtomicBool>,
     ) -> Result<Permit<'_>, String> {
-        self.acquire_for(priority, paths, cancel, false, None)
+        self.admit(priority, paths, cancel, Kind::Local, None)
+    }
+
+    /// Permit for work that mostly waits for a remote peer: Git fetch, pull,
+    /// push and clone, Tailscale queries, mounting a remote connection. It is
+    /// limited by the network budget and does not hold a CPU or storage slot,
+    /// so thumbnails, previews and searches never queue behind a slow server.
+    pub fn acquire_network(
+        &self,
+        paths: &[&Path],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Permit<'_>, String> {
+        self.admit(Priority::Active, paths, cancel, Kind::Network, None)
     }
 
     pub fn acquire_conversion(
@@ -477,15 +527,21 @@ impl Resources {
         cancel: &AtomicBool,
         exclusive: Option<String>,
     ) -> Result<Permit<'_>, String> {
-        self.acquire_for(Priority::Active, paths, Some(cancel), true, exclusive)
+        self.admit(
+            Priority::Active,
+            paths,
+            Some(cancel),
+            Kind::Conversion,
+            exclusive,
+        )
     }
 
-    fn acquire_for(
+    fn admit(
         &self,
         priority: Priority,
         paths: &[&Path],
         cancel: Option<&AtomicBool>,
-        conversion: bool,
+        kind: Kind,
         exclusive: Option<String>,
     ) -> Result<Permit<'_>, String> {
         self.refresh();
@@ -497,14 +553,18 @@ impl Resources {
             id,
             priority,
             remote,
-            conversion,
+            kind,
             exclusive,
         };
         let mut budget = s.effective().1;
-        let higher_waiting = s
-            .waiting
-            .iter()
-            .any(|other| other.priority <= priority && s.eligible(other, budget));
+        // Network waits and local work use different budgets and never queue
+        // behind each other.
+        let network = kind == Kind::Network;
+        let higher_waiting = s.waiting.iter().any(|other| {
+            (other.kind == Kind::Network) == network
+                && other.priority <= priority
+                && s.eligible(other, budget)
+        });
         if !s.eligible(&w, budget) || higher_waiting {
             if s.waiting.len() >= budget.queue {
                 return Err("La cola de lecturas está llena. Vuelve a intentarlo.".into());
@@ -521,6 +581,7 @@ impl Resources {
                     .waiting
                     .iter()
                     .enumerate()
+                    .filter(|(_, w)| (w.kind == Kind::Network) == network)
                     .filter(|(_, w)| s.eligible(w, budget))
                     .min_by_key(|(_, w)| w.priority);
                 if let Some((i, next)) = first {
@@ -544,8 +605,19 @@ impl Resources {
             return Err("Operación cancelada".into());
         }
         let budget = w.budget(budget);
+        if network {
+            s.network_waits += 1;
+            self.wake.notify_all();
+            return Ok(Permit {
+                manager: self,
+                budget,
+                exclusive: None,
+                remote: false,
+                kind,
+            });
+        }
         s.active += 1;
-        if conversion {
+        if kind == Kind::Conversion {
             s.conversions += 1;
             s.extra_threads += budget.encoder_threads - 1;
             s.reserved_mib += budget.conversion_memory_mib;
@@ -562,7 +634,7 @@ impl Resources {
             budget,
             exclusive: w.exclusive,
             remote,
-            conversion,
+            kind,
         })
     }
 }
@@ -593,7 +665,7 @@ mod tests {
                 id,
                 priority: Priority::Active,
                 remote: false,
-                conversion: false,
+                kind: Kind::Local,
                 exclusive: None,
             });
             assert_eq!(m.try_automation(path).is_some(), id == 1);
@@ -691,7 +763,7 @@ mod tests {
             id: 2,
             priority: Priority::Active,
             remote: false,
-            conversion: true,
+            kind: Kind::Conversion,
             exclusive: Some("gpu".into()),
         };
         assert!(!state.eligible(&slot, state.effective().1));
@@ -850,5 +922,142 @@ mod tests {
             .acquire(Priority::Active, &[], Some(&AtomicBool::new(true)))
             .is_err());
         assert_eq!(m.state.lock().unwrap().active, 0);
+    }
+    // H5 (auditoría 2026-12-07): esperas de red frente a CPU y almacenamiento.
+    fn two_cpu_manager(profile: &str) -> Resources {
+        let m = Resources::default();
+        {
+            let mut s = m.state.lock().unwrap();
+            s.sampled = Some(Instant::now());
+            s.hw = Hardware {
+                logical: 2,
+                total_mib: Some(8192),
+                available_mib: Some(6000),
+                ..Default::default()
+            };
+        }
+        m.configure(&json!({ "performance": profile }));
+        m
+    }
+    /// Acquires or fails after `limit`, so a regression fails instead of hanging.
+    fn within(m: &Resources, priority: Priority, limit: Duration) -> Result<Permit<'_>, String> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (set, stop) = (flag.clone(), done.clone());
+        std::thread::spawn(move || {
+            let end = Instant::now() + limit;
+            while Instant::now() < end && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            set.store(true, Ordering::Relaxed);
+        });
+        let result = m.acquire(priority, &[], Some(&flag));
+        done.store(true, Ordering::Relaxed);
+        result
+    }
+    fn counters(m: &Resources) -> (usize, usize) {
+        let s = m.state.lock().unwrap();
+        (s.active, s.network_waits)
+    }
+    #[test]
+    fn a_slow_remote_operation_never_blocks_interactive_reads() {
+        use std::{sync::mpsc, thread};
+        for profile in ["light", "balanced"] {
+            let m = two_cpu_manager(profile);
+            let cancel = AtomicBool::new(false);
+            let watchdog = AtomicBool::new(false);
+            let finished = AtomicBool::new(false);
+            thread::scope(|scope| {
+                // Simulated slow Git fetch, Tailscale query or remote mount.
+                let (held_tx, held_rx) = mpsc::channel();
+                let (release_tx, release_rx) = mpsc::channel::<()>();
+                let (mgr, flag) = (&m, &cancel);
+                scope.spawn(move || {
+                    let _p = mgr
+                        .acquire_network(&[Path::new("/tmp")], Some(flag))
+                        .unwrap();
+                    held_tx.send(()).unwrap();
+                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                });
+                held_rx.recv().unwrap();
+                let start = Instant::now();
+                let stop = scope.spawn(|| {
+                    // Turns a blocked read into an error instead of a hung test.
+                    for _ in 0..200 {
+                        if finished.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    watchdog.store(true, Ordering::Relaxed);
+                });
+                for _ in 0..5 {
+                    // Thumbnails and previews, one after the other.
+                    let p = m
+                        .acquire(Priority::Interactive, &[Path::new("/tmp")], Some(&watchdog))
+                        .unwrap_or_else(|e| panic!("{profile}: miniatura bloqueada · {e}"));
+                    thread::sleep(Duration::from_millis(20));
+                    drop(p);
+                }
+                assert!(start.elapsed() < Duration::from_secs(1), "{profile}");
+                release_tx.send(()).unwrap();
+                finished.store(true, Ordering::Relaxed);
+                stop.join().unwrap();
+            });
+            assert_eq!(counters(&m), (0, 0));
+        }
+    }
+    #[test]
+    fn separate_budgets_respect_the_light_profile_limits() {
+        use std::thread;
+        let m = two_cpu_manager("light");
+        let b = m.budget();
+        assert_eq!((b.cpu, b.storage, b.network), (1, 1, 1));
+        let net = m.acquire_network(&[], None).unwrap();
+        let read = within(&m, Priority::Interactive, Duration::from_secs(2)).unwrap();
+        assert_eq!(counters(&m), (1, 1));
+        let cancel = AtomicBool::new(false);
+        thread::scope(|scope| {
+            // Neither budget admits a second operation of its own kind.
+            let network = scope.spawn(|| m.acquire_network(&[], Some(&cancel)).is_err());
+            let local = scope.spawn(|| {
+                m.acquire(Priority::Interactive, &[], Some(&cancel))
+                    .is_err()
+            });
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(counters(&m), (1, 1));
+            cancel.store(true, Ordering::Relaxed);
+            assert!(network.join().unwrap());
+            assert!(local.join().unwrap());
+        });
+        drop((net, read));
+        assert_eq!(counters(&m), (0, 0));
+    }
+    #[test]
+    fn profiles_with_two_slots_keep_one_for_interactive_work() {
+        use std::thread;
+        let m = two_cpu_manager("balanced");
+        let b = m.budget();
+        assert_eq!((b.cpu, b.storage), (2, 2));
+        let analysis = m.acquire(Priority::Active, &[], None).unwrap();
+        let cancel = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let background =
+                scope.spawn(|| m.acquire(Priority::Background, &[], Some(&cancel)).is_err());
+            thread::sleep(Duration::from_millis(100));
+            let start = Instant::now();
+            let thumbnail = within(&m, Priority::Interactive, Duration::from_secs(2)).unwrap();
+            assert!(start.elapsed() < Duration::from_millis(500));
+            assert_eq!(counters(&m).0, 2);
+            drop(thumbnail);
+            thread::sleep(Duration::from_millis(250));
+            cancel.store(true, Ordering::Relaxed);
+            assert!(
+                background.join().unwrap(),
+                "el trabajo de fondo no debe ocupar la reserva interactiva"
+            );
+        });
+        drop(analysis);
+        assert_eq!(counters(&m), (0, 0));
     }
 }

@@ -3,3 +3,4 @@
 .transfer-replace{background:var(--cr);border-color:var(--cr);color:#fff7e6}.transfer-replace:hover{background:var(--cr);filter:brightness(1.12)}.dvg .transfer-error,.dark .transfer-error{color:#ffb4ab}
 
 .file-tools-dialog>.transfer-panel{position:relative;inset:auto;width:auto;max-height:44vh;margin-top:10px}.task-operation .transfer-button{margin-top:6px}
+.transfer-note{font-size:12px;color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere;margin:7px 0}

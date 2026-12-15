@@ -1109,7 +1109,11 @@ mod tests {
             .status()
             .is_err()
         {
-            eprintln!("Skipping optional system codec fixtures: ffmpeg unavailable");
+            crate::test_support::omitted(
+                "media::system_codec_fixtures",
+                "falta ffmpeg",
+                &["ffmpeg"],
+            );
             return;
         }
         let dir = tempdir().unwrap();

@@ -146,7 +146,7 @@ pub(super) fn validate(row: &Value) -> Result<(), String> {
 }
 
 pub fn subscriptions(core: &ExplorerCore) -> Result<Vec<Subscription>, String> {
-    if !core.transfers.available() {
+    if !core.transfers.available() || !crate::tool_registry::enabled(core, "automation")? {
         return Ok(Vec::new());
     }
     let book = storage::load(&core.config_dir, STORE, json!({"rules":[]}))?;
@@ -232,10 +232,16 @@ fn run_trigger(
     subscription: &Subscription,
     cancel: &AtomicBool,
 ) -> Result<Option<&'static str>, String> {
+    if !crate::tool_registry::enabled(core, "automation")? {
+        return Ok(None);
+    }
     if let Some(active) = core.transfers.rule_state(subscription.id) {
         return Ok(active.then_some("transfer"));
     }
     let load = || -> Result<Value, String> {
+        if !crate::tool_registry::enabled(core, "automation")? {
+            return Err("Herramienta de automatización desactivada".into());
+        }
         let book = storage::load(&core.config_dir, STORE, Value::Null)?;
         let row = book["rules"]
             .as_array()

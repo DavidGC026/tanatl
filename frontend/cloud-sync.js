@@ -62,15 +62,133 @@ const CloudSync=(()=>{
   }
   async function sync(p,automatic=false){
     if(!enabled||closing||active.has(p.id))return;
+    // Token of what the user confirmed; the backend accepts nothing else.
+    let token=null;
     if(!automatic&&!p.lastSuccess){
-      const yes=await uiConfirm('Se combinarán los archivos de '+p.local+' y '+destination(p)+'. Si una versión local debe reemplazarse en esta primera copia, podrás recuperarla en «Copias iniciales». Después, los cambios y las eliminaciones se aplicarán en ambos lados.',{title:'Primera sincronización',acceptLabel:'Sincronizar'});
+      const yes=await uiConfirm('Se combinarán los archivos de '+p.local+' y '+destination(p)+'. Si una versión local debe reemplazarse en esta primera copia, podrás recuperarla en «Copias e historial». Después, los cambios y las eliminaciones se aplicarán en ambos lados.',{title:'Primera sincronización',acceptLabel:'Sincronizar'});
       if(!yes)return;
+    } else if(!automatic){
+      // Dry run first: the user sees what would be deleted or replaced on each side.
+      active.add(p.id);repaint();
+      let shown;
+      try{shown=checked(await api.cloudPreview(p.id));}
+      finally{active.delete(p.id);repaint();}
+      if(!await confirmPlan(p,shown))return;
+      token=shown.token;
     }
-    if(!enabled||closing||active.has(p.id))return;
-    active.add(p.id);repaint();
-    try{checked(await api.cloudRun(p.id,automatic));}
-    catch(e){if(!automatic)showAppError(e);}
-    finally{active.delete(p.id);await refresh();}
+    // The folders may change after the dry run. The backend simulates again
+    // and, if the run would delete or replace anything else, asks first.
+    for(let round=0;round<3;round++){
+      if(!enabled||closing||active.has(p.id))return;
+      active.add(p.id);repaint();
+      let result;
+      try{result=checked(await api.cloudRun(p.id,automatic,token));}
+      catch(e){if(!automatic)showAppError(e);return;}
+      finally{active.delete(p.id);await refresh();}
+      if(!result.planChanged||automatic)return;
+      if(!await confirmPlan(p,result,result.reason))return;
+      token=result.token;
+    }
+    showAppError(Error('Las carpetas siguen cambiando. Espera a que terminen los cambios y vuelve a sincronizar.'));
+  }
+  function planLines(plan){
+    const lines=[];
+    const add=(count,text,names)=>{if(count)lines.push('• '+count+' '+text+(names.length?': '+names.slice(0,5).join(', ')+(count>5?'…':''):''));};
+    add(plan.localDeleted,'se eliminarán de esta PC',plan.files.localDeleted);
+    add(plan.localReplaced,'se reemplazarán en esta PC',plan.files.localReplaced);
+    add(plan.remoteDeleted,'se eliminarán de la nube',plan.files.remoteDeleted);
+    add(plan.remoteReplaced,'se reemplazarán en la nube',plan.files.remoteReplaced);
+    return lines;
+  }
+  // `shown` is a dry run or a run that asked first: its plan, or `unverified`
+  // when the previous run did not finish and no dry run can show the changes.
+  async function confirmPlan(p,shown,reason=''){
+    const recovery='\n\nLas versiones de esta PC que se eliminen o reemplacen se guardarán en «Copias e historial». En la nube, recuperarlas depende de la papelera y del historial de versiones de '+provider(p.provider)+'.';
+    if(shown.unverified)
+      return uiConfirm('La sincronización anterior con '+destination(p)+' no terminó. Al reanudarla se aplicarán los cambios pendientes desde la última sincronización completa, y la simulación no puede mostrarlos con certeza. Si no esperas cambios, revisa ambas carpetas antes de continuar.'+recovery,
+        {title:'Reanudar sincronización',acceptLabel:'Reanudar'});
+    const plan=shown.plan,lines=planLines(plan);
+    if(!lines.length&&!plan.truncated)return true;
+    const intro=reason&&!plan.massive?reason+'\n\n':'';
+    const warning=plan.massive?'Atención: es una eliminación masiva'+(plan.truncated?' y la simulación no pudo listar todos los cambios':'')+'. Comprueba que no se haya vaciado o movido una carpeta por error.\n\n':'';
+    return uiConfirm(intro+warning+'Simulación de la sincronización con '+destination(p)+':\n'+lines.join('\n')+recovery,
+      {title:'Revisar sincronización',acceptLabel:'Sincronizar'});
+  }
+  const when=t=>new Date(t*1000).toLocaleString();
+  const size=b=>b<1048576?Math.ceil(b/1024)+' KB':(b/1048576).toLocaleString('es',{maximumFractionDigits:1})+' MB';
+  function historyText(e){
+    const mode={initial:'Primera sincronización',automatic:'Automática',manual:'Manual'}[e.mode]||e.mode;
+    if(e.result==='backupDeleted')return when(e.time)+' · Copias eliminadas: '+(e.pruned||[]).length;
+    const state=e.result==='blocked'?(e.plan?'detenida por eliminación masiva':'detenida'):{ok:'completada',error:'con error'}[e.result]||e.result;
+    const lines=e.plan?planLines(e.plan).map(l=>l.replace(/^• /,'')):[];
+    // A run that changed files its dry run did not show.
+    const diverged=e.diverged?' · '+e.diverged+' cambios que no aparecían en la simulación: '+(e.divergedFiles||[]).slice(0,5).join(', ')+(e.diverged>5?'…':''):'';
+    return when(e.time)+' · '+mode+' '+state+(lines.length?' · '+lines.join(' · '):'')+diverged+(e.backup?' · copia guardada':'')+
+      (e.pruned?.length?' · '+e.pruned.length+' copias antiguas eliminadas':'')+(e.error?' · '+e.error:'');
+  }
+  async function restore(p,c){
+    const r=checked(await api.cloudBackupFiles(p.id,c.name));
+    if(!await uiConfirm('Se copiarán '+r.files.length+' archivos de la copia del '+when(c.created)+' a '+p.local+'. Si ya existe un archivo con el mismo nombre, podrás elegir qué hacer.',{title:'Restaurar copia',acceptLabel:'Restaurar'}))return;
+    const groups=new Map();
+    for(const rel of r.files){
+      const i=rel.lastIndexOf('/'),dir=i<0?'':rel.slice(0,i);
+      if(!groups.has(dir))groups.set(dir,[]);
+      groups.get(dir).push(r.root+'/'+rel);
+    }
+    // One transfer per folder keeps the backup's layout; conflicts go through the task center.
+    for(const [dir,sources] of groups){
+      const target=dir?r.local+'/'+dir:r.local;
+      if(dir)checked(await api.mkdir(target));
+      if(!(await Transfers.start(sources,target,'copy')))break;
+    }
+  }
+  async function recovery(p,pane){
+    const dialog=el('dialog','ui-dialog cloud-dialog'),prior=document.activeElement;
+    dialog.setAttribute('aria-label','Copias e historial');
+    const status=el('p','nr-message');status.setAttribute('role','status');
+    const list=el('div','cloud-backups'),log=el('ol','cloud-history');
+    const days=el('input'),limit=el('input');
+    days.type=limit.type='number';days.min=limit.min='1';days.max='3650';limit.max='1048576';
+    const daysLabel=el('label','','Días que se conservan las copias'),limitLabel=el('label','','Avisar cuando ocupen más de (MB)');
+    daysLabel.append(days);limitLabel.append(limit);
+    const policy=el('fieldset','cloud-browser');
+    policy.append(el('legend','','Conservación'),el('p','nr-message','Después de cada sincronización correcta se eliminan las copias más antiguas que este plazo. La más reciente siempre se conserva. Antes de aplicar un plazo menor verás qué copias se eliminarían.'),daysLabel,limitLabel,
+      action('Guardar conservación',async()=>{
+        if(!days.reportValidity()||!limit.reportValidity())return;
+        const preview=checked(await api.cloudBackupPolicy(p.id,days.valueAsNumber,limit.valueAsNumber,false));
+        if(preview.prune.length&&!await uiConfirm('Se eliminarán '+preview.prune.length+' copias con más de '+days.value+' días:\n'+
+          preview.prune.slice(0,10).map(b=>'• '+when(b.created)+' · '+b.files+' archivos · '+size(b.bytes)).join('\n')+'\n\nNo se puede deshacer.',
+          {title:'Eliminar copias antiguas',acceptLabel:'Eliminar y guardar'}))return;
+        checked(await api.cloudBackupPolicy(p.id,days.valueAsNumber,limit.valueAsNumber,true));
+        await load();await refresh();
+      }));
+    const footer=el('div','ui-dialog-actions');footer.append(action('Cerrar',()=>dialog.close(),'ui-dialog-cancel'));
+    dialog.append(el('h2','','Copias e historial · '+p.local.split('/').pop()),status,
+      el('p','nr-message','Cada sincronización guarda aquí los archivos de esta PC que reemplaza o elimina. En la nube, usa la papelera o el historial de versiones del proveedor.'),
+      list,policy,el('h3','','Historial'),log,footer);
+    async function load(){
+      const [b,h]=(await Promise.all([api.cloudBackups(p.id),api.cloudHistory(p.id)])).map(checked);
+      if(!dialog.open)return;
+      days.value=b.retentionDays;limit.value=b.limitMb;
+      status.textContent=b.warning||(b.backups.length?b.backups.length+' copias · '+size(b.totalBytes):'Todavía no hay copias.');
+      list.replaceChildren();
+      for(const c of b.backups){
+        const row=el('div','cloud-account');
+        row.append(el('strong','',when(c.created)),el('small','',c.files+' archivos · '+size(c.bytes)),
+          action('Abrir',()=>{dialog.close();navPane(panes.indexOf(pane),c.path);}),
+          action('Restaurar',()=>restore(p,c)),
+          action('Eliminar',async()=>{
+            if(!await uiConfirm('Se eliminará la copia del '+when(c.created)+' ('+c.files+' archivos). No se puede deshacer.',{title:'Eliminar copia',acceptLabel:'Eliminar'}))return;
+            checked(await api.cloudBackupDelete(p.id,c.name));await load();await refresh();
+          }));
+        list.append(row);
+      }
+      log.replaceChildren(...(h.entries.length?h.entries.slice(0,50).map(e=>el('li','',historyText(e))):[el('li','','Sin registros.')]));
+    }
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    dialog.addEventListener('close',()=>{dialog.remove();if(prior?.isConnected)prior.focus();},{once:true});
+    document.body.append(dialog);dialog.showModal();
+    try{await load();}catch(e){status.textContent=e.message||String(e);}
   }
   function setup(afterConnect){
     if(!enabled||document.querySelector('.cloud-dialog[open]'))return;
@@ -151,11 +269,12 @@ const CloudSync=(()=>{
       const busy=p.running||active.has(p.id);
       const status=el('p','nr-state',busy?'Sincronizando…':p.error||(!p.lastSuccess?'Pendiente de la primera sincronización':'Última sincronización · '+new Date(p.lastSuccess*1000).toLocaleString()));
       status.dataset.state=p.error?'error':p.lastSuccess?'connected':'pending';status.setAttribute('role','status');card.append(status);
+      if(p.notice)card.append(el('p','nr-message',p.notice));
       const actions=el('div','cloud-actions');
       const run=action(busy?'Sincronizando…':'Sincronizar ahora',()=>sync(p),'nr-primary');run.disabled=busy;
       actions.append(run,action('Abrir carpeta',()=>navPane(panes.indexOf(pane),p.local)));card.append(actions);
       const more=el('details','nr-manage');more.append(el('summary','','Opciones de sincronización'));
-      if(p.backups)more.append(action('Copias iniciales',()=>navPane(panes.indexOf(pane),p.backups)));
+      if(p.lastSuccess||p.backupCount)more.append(action('Copias e historial',()=>recovery(p,pane)));
       const remove=action('Desvincular carpeta',async()=>{
         if(await uiConfirm('Se detendrá la sincronización de '+destination(p)+'. Conservarás los archivos locales y remotos.',{title:'Desvincular carpeta',acceptLabel:'Desvincular'})){
           checked(await api.cloudRemove(p.id));await refresh();
@@ -246,6 +365,10 @@ const CloudSync=(()=>{
     const dialog=document.getElementById('app-settings');
     if(!dialog.open)dialog.showModal();
     document.getElementById('settings-error').textContent='';
+    const build=document.getElementById('settings-build');
+    if(build&&!build.textContent)api.appInfo().then(info=>{
+      if(info&&info.ok===1)build.textContent=`Tanatl ${info.version} · commit ${info.commit} · núcleo ${info.core}`;
+    }).catch(()=>{});
     updateSettings();await refresh();
   }
   async function changeSetting(box){

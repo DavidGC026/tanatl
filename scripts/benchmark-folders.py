@@ -66,7 +66,7 @@ def measure(name, binary, directory, profile, settle_seconds=0):
             stats, groups, last_cpu = sample_tree(app)
             elapsed = time.monotonic() - start_idle
             cpu = sum(max(0, value-first_cpu.get(pid, 0)) for pid, value in last_cpu.items())
-            if name == "tanatl":
+            if name.startswith("tanatl"):
                 # A mapped explorer can still be showing HOME after a startup error.
                 sessions = list((profile / "config").glob("*/session.json"))
                 if len(sessions) != 1:
@@ -101,6 +101,8 @@ def populate(directory, count, video):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tanatl", default="src-tauri/target/release/tanatl")
+    parser.add_argument("--reference-tanatl", type=Path)
+    parser.add_argument("--fixture-parent", type=Path, help="Montaje en el que generar los archivos sintéticos.")
     parser.add_argument("--thunar", default="thunar")
     parser.add_argument("--dolphin", default="dolphin")
     parser.add_argument("--apps", nargs="+", choices=("tanatl", "thunar", "dolphin"),
@@ -113,11 +115,13 @@ def main():
     parser.add_argument("--json", type=Path)
     options = parser.parse_args()
     programs = {name: shutil.which(getattr(options, name)) for name in options.apps}
+    if options.reference_tanatl:
+        programs["tanatl-reference"] = shutil.which(str(options.reference_tanatl))
     sizes = options.sizes or [options.entries]
     if not all(programs.values()) or min(sizes) < 1 or options.runs < 1 or options.settle_seconds < 0:
         parser.error("Comprueba los ejecutables, los tamaños y el número de repeticiones.")
     reports = []
-    with tempfile.TemporaryDirectory(prefix="tanatl-benchmark-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="tanatl-benchmark-", dir=options.fixture_parent) as tmp:
         base = Path(tmp)
         clip = base / "fixture.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
@@ -139,7 +143,10 @@ def main():
                 medians = {key: {k: statistics.median(sample[k] for sample in values)
                                   for k in values[0] if all(isinstance(v[k], (float, int)) for v in values)}
                            for key, values in results.items()}
-                report = {"entries": size, "samples": results, "medians": medians}
+                filesystem = subprocess.check_output(
+                    ["findmnt", "-n", "-o", "FSTYPE", "-T", str(folder)], text=True).strip()
+                report = {"entries": size, "filesystem": filesystem,
+                          "samples": results, "medians": medians}
                 if options.settle_seconds:
                     report["settle_seconds"] = options.settle_seconds
                 reports.append(report)

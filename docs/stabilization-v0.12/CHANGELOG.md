@@ -1,5 +1,14 @@
 # Cambios en preparación para 0.12
 
+## Integración, candidata 0.12.0-rc.3 (2026-12-15)
+
+Une a `main` el trabajo paralelo de la rama `fix/auditoria-consolidacion` (base `da1078d`): la consolidación 0.11.0 (`812235f`, `976f3ea`) y las correcciones de la auditoría independiente H1–H20 ([informe](../informe-correcciones-0.12.0-rc.1.md)). También incorpora las auditorías independientes de RC1 y RC2 (`auditoria-rc1/`, `auditoria-rc2/`).
+
+- H10 en la interfaz nueva: la barra de comandos, los menús, la barra lateral, «Este equipo» y los menús contextuales usan acciones delegadas (`data-on-*`). Las entradas de menú nombran una acción de `menuActions` y llevan sus argumentos como datos. La CSP vuelve a `script-src-attr 'none'`, y `check-delegation.mjs` también comprueba que cada acción de menú exista.
+- H5 con la cola de `main`: las esperas de red (`Kind::Network`) no ocupan CPU ni almacenamiento, tampoco en la reserva de las reglas automáticas.
+- CI: `ci.yml` exige Poppler (`TANATL_REQUIRE_TOOLS`) y publica las pruebas omitidas. `verify.yml` se retiró porque duplicaba los trabajos y le faltaban las dependencias actuales.
+- Verificado en IdeapadS81: núcleo con 304 pruebas aprobadas (14 ignoradas, 2 omitidas por falta de LibreOffice), Tauri con 12, `check-frontend`, smoke nativo con 229 comprobaciones y `smoke-network`.
+
 ## Cuarta fase, candidata local 0.12.0-rc.2
 
 - SSHFS antiguo o desconocido abre en modo de sólo lectura. Los montajes nuevos se identifican individualmente para cancelar aperturas revocadas. GVfs espera la publicación de la carpeta local.

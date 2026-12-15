@@ -106,8 +106,8 @@ def main():
     binary = Path(os.environ.get('FLUENT_BINARY', REPO / 'src-tauri/target/debug/tanatl'))
     if not binary.is_file():
         raise SystemExit('Run npm run build:debug first')
-    artifacts = REPO / '.artifacts'
-    artifacts.mkdir(exist_ok=True)
+    artifacts = Path(os.environ.get('TANATL_SMOKE_ARTIFACTS', REPO / '.artifacts'))
+    artifacts.mkdir(parents=True, exist_ok=True)
     with smoke_directory() as folder:
         root = Path(folder)
         files = root / 'files'

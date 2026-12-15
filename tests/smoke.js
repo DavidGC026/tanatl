@@ -167,11 +167,43 @@
       await display(0);
       if (!liveBM) throw Error('Photos did not recover from unsupported format');
       const width=liveBM.width;
+      // H10 in Photos: no inline handler, every action registered, the CSP
+      // refuses inline code, and the delegated controls keep their behaviour.
+      const offenders=[];
+      for(const el of document.querySelectorAll('*'))for(const a of el.attributes){
+        if(/^on/i.test(a.name))offenders.push(el.tagName+' '+a.name);
+        else if(a.name.startsWith('data-on-')&&!(Delegation.types.includes(a.name.slice(8))&&Delegation.has(a.value)))offenders.push(a.name+'='+a.value);
+      }
+      if(offenders.length)throw Error('Photos inline or unknown handlers: '+offenders.join(', '));
+      const violations=[];document.addEventListener('securitypolicyviolation',e=>violations.push(e.effectiveDirective||e.violatedDirective));
+      const probe=document.createElement('button');probe.setAttribute('onclick','window.__inlineHandlerRan=true');document.body.append(probe);probe.click();
+      for(let i=0;i<40&&!violations.length;i++)await sleep(25);
+      await sleep(100);probe.remove();const probed=violations.length;
+      if(window.__inlineHandlerRan||!violations.some(d=>/^script-src(-attr)?$/.test(d)))throw Error('Photos CSP did not block an inline handler: '+violations.join(','));
+      const zoomLabel=document.getElementById('zl').textContent;
+      document.querySelector('[data-on-click="zoomIn"]').click();
+      if(document.getElementById('zl').textContent===zoomLabel)throw Error('Photos zoom button did not act');
+      document.querySelector('[data-on-click="zoomOut"]').click();
+      document.getElementById('infoBtn').click();
+      if(!infoOn)throw Error('Photos information button did not act');
+      document.getElementById('infoBtn').click();
+      const fullScreen=api.winToggleFullScreen;let toggled=0;api.winToggleFullScreen=()=>{toggled++;};
+      try{document.getElementById('vcanvas').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));}finally{api.winToggleFullScreen=fullScreen;}
+      if(toggled!==1)throw Error('Double click on the photo did not toggle full screen once');
+      let escaped=0;const spy=()=>escaped++;document.addEventListener('click',spy);
+      document.querySelector('.arr.r').click();
+      document.removeEventListener('click',spy);
+      if(escaped||vi!==1)throw Error('Photos next arrow did not stop its click or did not advance');
+      for(let i=0;i<100&&displayBusy;i++)await sleep(20);
+      document.querySelector('.arr.l').click();
+      for(let i=0;i<150&&(displayBusy||!liveBM);i++)await sleep(20);
+      if(vi!==0||!liveBM)throw Error('Photos previous arrow did not return to the first photo');
+      if(violations.length!==probed)throw Error('Photos CSP violations: '+violations.slice(probed).join(','));
       if(images.length>2){
         await display(2);
         for(let i=0;i<40&&!gifImg.naturalWidth;i++)await sleep(50);
         if(!gifImg.src.startsWith('data:image/gif;')||!gifImg.naturalWidth)throw Error('GIF animation did not render');
-        toGallery();
+        document.querySelector('.vtop [data-on-click="gallery"]').click();
         if(gifImg.getAttribute('src')||liveBM)throw Error('Hidden viewer retained animation or bitmap');
       }
       await window.__TAURI__.event.emitTo('main','smoke-photo',{ok:true,width});
@@ -190,6 +222,33 @@
       if (!ok) throw Error(name);
       results.push(name);
       if (results.length % 10 === 0) void api.saveCfg('smoke-progress',results.length);
+    }
+    // H10: inline handlers never reach the live DOM, every delegated action
+    // exists, and the shipped CSP makes WebKitGTK itself refuse inline code.
+    const inlineFound=[],unknownActions=[],cspViolations=[];
+    function clean(name,found){if(found.length)throw Error(name+': '+found.slice(0,5).join(', '));results.push(name);}
+    document.addEventListener('securitypolicyviolation',e=>cspViolations.push(e.effectiveDirective||e.violatedDirective));
+    const auditAttribute=(el,name,value)=>{
+      if(el.hasAttribute('data-csp-probe'))return;
+      if(/^on/i.test(name))inlineFound.push(el.tagName+' '+name);
+      else if(name.startsWith('data-on-')&&!(Delegation.types.includes(name.slice(8))&&Delegation.has(value)))unknownActions.push(name+'='+value);
+    };
+    const auditMarkup=node=>{for(const el of [node,...node.querySelectorAll('*')])for(const a of el.attributes)auditAttribute(el,a.name,a.value);};
+    const auditRecords=records=>{for(const r of records){
+      if(r.type==='attributes'){if(r.target.hasAttribute(r.attributeName))auditAttribute(r.target,r.attributeName,r.target.getAttribute(r.attributeName));}
+      else for(const n of r.addedNodes)if(n.nodeType===1)auditMarkup(n);
+    }};
+    const markupAudit=new MutationObserver(auditRecords);
+    const watchMarkup=()=>{auditMarkup(document.documentElement);markupAudit.observe(document.documentElement,{subtree:true,childList:true,attributes:true});};
+    const pauseMarkup=()=>{auditRecords(markupAudit.takeRecords());markupAudit.disconnect();};
+    watchMarkup();
+    {
+      const probe=document.createElement('button');probe.dataset.cspProbe='';probe.setAttribute('onclick','window.__inlineHandlerRan=true');
+      document.body.append(probe);probe.click();
+      for(let i=0;i<40&&!cspViolations.length;i++)await sleep(25);
+      await sleep(100);probe.remove();
+      const directives=cspViolations.splice(0);
+      check('Shipped CSP blocks inline event handlers in WebKitGTK ('+directives.join(',')+')',!window.__inlineHandlerRan&&directives.some(d=>/^script-src(-attr)?$/.test(d)));
     }
     check('Explorer initialization finishes with the effective native profile',
       ['light','balanced','power','custom'].includes(resourceInfo?.effective));
@@ -286,6 +345,32 @@
     await nav(root);
     document.querySelector('.vt button:nth-child(2)').click(); await sleep(100);
     check('Toolbar click works under shipped CSP', ct().vm==='list');
+    {
+      const order=ct().sortAsc,by=ct().sortBy;
+      // The command bar opens its «Ordenar» menu through a delegated action; its
+      // entries name a menuActions entry and carry their value as data.
+      const sortMenu=()=>{document.querySelector('#toolbar [data-menu="sort"]').click();return document.getElementById('ctx');};
+      sortMenu().querySelector(`[data-menu-action="sortAsc"][data-value="${order?0:1}"]`).click();
+      check('Delegated menu action reverses the sort order',ct().sortAsc===!order&&document.getElementById('ctx').style.display==='none');
+      sortMenu().querySelector('[data-menu-action="sortBy"][data-value="size"]').click();
+      check('Delegated menu action sorts by size',ct().sortBy==='size');
+      focusedPane().el.querySelector('.lh [data-column="name"]').click();
+      check('Delegated list header sorts inside the pane',ct().sortBy==='name'&&ct().sortAsc===true);
+      ct().sortBy=by;ct().sortAsc=order;doSort();
+      let box=document.getElementById('searchBox');
+      box.value='hello';box.dispatchEvent(new Event('input',{bubbles:true}));
+      check('Delegated search input filters the folder',ct().search==='hello');
+      box=document.getElementById('searchBox');box.focus();
+      const escape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});box.dispatchEvent(escape);
+      check('Escape in the search box clears it and leaves the box',ct().search===''&&box.value===''&&document.activeElement!==box&&escape.defaultPrevented);
+      document.querySelector('#abar .pb .psep').click();
+      check('Address bar ignores clicks on its path segments',!document.getElementById('addrInput'));
+      document.querySelector('#abar .pb').click();
+      const address=document.getElementById('addrInput');
+      check('Clicking the empty address bar opens the path editor',address?.value===ct().path);
+      address.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      check('Escape closes the path editor',!document.getElementById('addrInput'));
+    }
     document.querySelector('.vt button:first-child').click(); await sleep(100);
     check('Names cannot inject HTML', !window.__injected && !document.querySelector('img[data-evil]'));
     const checkDvgImages=async()=>{
@@ -555,8 +640,23 @@
     showNetDlg();await sleep(50);
     check('SMB dialog exposes active connection controls',!document.querySelector('.mbtns .p').disabled&&document.querySelector('#nPass').type==='password');
     check('Network connection does not ask for a share name',!document.getElementById('nShare')&&document.getElementById('netBrowse').textContent==='Ver carpetas');
-    clsMod();const folderBeforeRed=ct().path;
-    document.querySelector('button[onclick="nav(NetworkView.root)"]').click();
+    {
+      const realPick=window.pickShares;let picked=0;window.pickShares=()=>{picked++;};
+      try{
+        const revision=networkShareRevision,host=document.getElementById('nHost');
+        host.value='fixture.invalid';host.dispatchEvent(new Event('input',{bubbles:true}));
+        check('Typing a server invalidates the previous folder list',networkShareRevision===revision+1);
+        const enter=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});
+        document.getElementById('nPass').dispatchEvent(enter);
+        check('Enter in the password submits the dialog once',picked===1&&enter.defaultPrevented);
+        document.querySelector('.network-modal h3').click();
+        check('Clicks inside the dialog keep it open',!!document.getElementById('nPass'));
+      }finally{window.pickShares=realPick;}
+    }
+    document.querySelector('.modal-bg').click();
+    check('Clicking outside the dialog closes it',!document.getElementById('nPass'));
+    const folderBeforeRed=ct().path;
+    document.querySelector('button[data-on-click="navNetwork"]').click();
     await waitFor(()=>focusedPane().el.querySelector('.nr-page h1')?.textContent==='Red','Red entry point');
     focusedPane().el.querySelector('.nr-heading button').click();
     await waitFor(()=>document.getElementById('nr-policy'),'server-root connection fields');
@@ -577,6 +677,13 @@
     check('Cloud is off by default and hidden in Red',!netButton('Nube')&&!(await api.cloudPairs()).enabled);
     await openSettings();
     check('Settings exposes an accessible cloud switch',master.getAttribute('role')==='switch'&&!master.checked);
+    {
+      let reached=0;const spy=()=>reached++;document.addEventListener('keydown',spy);
+      master.dispatchEvent(new KeyboardEvent('keydown',{key:'F5',bubbles:true}));
+      document.getElementById('status').dispatchEvent(new KeyboardEvent('keydown',{key:'Shift',bubbles:true}));
+      document.removeEventListener('keydown',spy);
+      check('Settings keeps its keys away from explorer shortcuts',reached===1);
+    }
     await setCloud(true);closeSettings();
     if(cloudFixture.available){
       netButton('Nube').click();
@@ -644,7 +751,7 @@
     if(netFixture.discoveryHost){
       document.getElementById('nHost').value='unchanged.example';
       document.getElementById('nPass').value='old-fixture-password';
-      document.querySelector('button[onclick="scanNet()"]').click();
+      document.querySelector('button[data-on-click="scanNetwork"]').click();
       for(let i=0;i<70&&document.getElementById('netStatus').dataset.busy;i++)await sleep(100);
       const index=_netServers.findIndex(server=>server.address===netFixture.discoveryHost||server.hostname===netFixture.discoveryHost);
       check('Find Servers discovers the expected real SMB advertisement',index>=0);
@@ -706,8 +813,8 @@
         (await api.stat(remoteFile)).ok===0&&!ct().sel.has(remoteFile)&&(await api.stat(saved.mountPath+'/fixture.txt')).ok===1);
       await NetworkManagement.refresh();
       const savedIndex=netLoc.locations.findIndex(location=>location.mountPath===saved.mountPath);
-      check('Sidebar displays a connected SMB folder',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&!!document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`));
-      document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`).click();
+      check('Sidebar displays a connected SMB folder',NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='connected'&&!!document.querySelector(`[data-on-click="disconnectNet"][data-index="${savedIndex}"]`));
+      document.querySelector(`[data-on-click="disconnectNet"][data-index="${savedIndex}"]`).click();
       await waitFor(()=>NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='disconnected','SMB sidebar disconnect');
       check('Disconnect keeps the saved network access',netLoc.locations[savedIndex].mountPath===saved.mountPath);
       await mountNet(savedIndex);
@@ -845,7 +952,7 @@
       check('SSHFS mounted list keeps its connection metadata',(await api.netListMounted()).some(mount=>mount.path===saved.mountPath&&mount.type==='sshfs'&&mount.host===loc.host&&mount.port===loc.port));
       await NetworkManagement.refresh();
       const savedIndex=netLoc.locations.findIndex(location=>location.mountPath===saved.mountPath);
-      document.querySelector(`[onclick="disconnectNet(${savedIndex})"]`).click();
+      document.querySelector(`[data-on-click="disconnectNet"][data-index="${savedIndex}"]`).click();
       await waitFor(()=>NetworkManagement.statusFor(netLoc.locations[savedIndex]).state==='disconnected','SSHFS sidebar disconnect');
       check('Sidebar disconnect unmounts managed SSHFS',(await api.netListMounted()).every(mount=>mount.path!==saved.mountPath));
       await mountNet(savedIndex);document.getElementById('nPass').value=loc.pass;
@@ -1043,7 +1150,7 @@
     await nav(root);
     // Native IPC, actual dialog controls and a real WebKit layout on Wayland.
     const clickTool=label=>[...document.querySelectorAll('.file-tools-dialog button')].find(b=>b.textContent===label)?.click();
-    document.querySelector('button[onclick="PowerTools.open()"]').click();
+    document.querySelector('button[data-on-click="powerTools"]').click();
     await waitFor(()=>document.querySelector('button[data-tool-id="search"]'),'catalog loaded on demand');
     clickTool('Administrar herramientas');
     await waitFor(()=>document.querySelector('input[data-tool-id="hash"]'),'registry choices');
@@ -1108,7 +1215,13 @@
     const gitFixture=root+'/repositorio de prueba';
     if((await api.stat(gitFixture+'/.git')).ok===1){
       await nav(gitFixture);await PowerTools.open(gitFixture);clickTool('Panel Git');
-      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Informe inicial'),'git commit history');
+      await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Informe inicial'),'git commit history without trust');
+      check('Git shows the local history before approving its work tree',
+        document.querySelector('.file-tools-body')?.textContent.includes('inspección de referencias'));
+      clickTool('Confiar durante esta sesión');
+      await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'git trust consent');
+      document.querySelector('#ui-dialog .ui-dialog-accept').click();
+      await waitFor(()=>[...document.querySelectorAll('.file-tools-body summary')].some(e=>e.textContent.startsWith('Cambios e ignorados')),'git work tree authorized');
       const changes=[...document.querySelectorAll('.file-tools-body details')].find(d=>d.querySelector('summary').textContent.startsWith('Cambios e ignorados'));
       changes.open=true;clickTool('Comparar lado a lado');
       await waitFor(()=>document.querySelector('table.visual-text')?.textContent.includes('Segunda línea'),'git comparison');
@@ -1163,8 +1276,10 @@
       (await api.stat(autoDest+'/pdf')).ok!==1 && (await api.stat(autoDest+'/documento.pdf')).ok===1);
     clickTool('Mover 1 archivo simulado');
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'organization confirmation');
+    const automationAt=window.performance.now();
     document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await waitFor(async()=>(await api.automationList()).runs.some(r=>r.ruleId===organizationRule.id&&r.state==='completed'),'organization completed');
+    timings.automationMoveMs=Math.round(window.performance.now()-automationAt);
     check('The confirmed rule moves only the simulated file into the new folder',
       (await api.stat(organized)).ok===1 && (await api.stat(autoDest+'/documento.pdf')).ok!==1 &&
       (await api.stat(productDir+'/documento.pdf')).ok===1);
@@ -1209,11 +1324,15 @@
     await waitFor(()=>document.querySelector('.file-tools-body')?.textContent.includes('Crear o actualizar índice'),'text index controls');
     clickTool('Crear o actualizar índice');
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'index consent');
+    const ftsBuildAt=window.performance.now();
     document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('archivos en el índice'),'text indexed');
+    timings.ftsBuildMs=Math.round(window.performance.now()-ftsBuildAt);
     document.querySelector('.file-tools-body input[type=search]').value='Tanatl';
+    const ftsSearchAt=window.performance.now();
     clickTool('Buscar');
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('informe.odt'),'ODT extracted');
+    timings.ftsSearchMs=Math.round(window.performance.now()-ftsSearchAt);
     check('FTS finds real excerpts extracted from a local OpenDocument file',
       document.querySelector('.file-tools-body .tools-results').textContent.includes('[Tanatl]'));
     clickTool('Eliminar índice');
@@ -1227,8 +1346,10 @@
     document.querySelector('.file-tools-body input[type=number]').value='24';
     clickTool('Crear o actualizar índice');
     await waitFor(()=>document.querySelector('#ui-dialog .ui-dialog-accept'),'perceptual consent');
+    const imageIndexAt=window.performance.now();
     document.querySelector('#ui-dialog .ui-dialog-accept').click();
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('archivos en el índice'),'image hashes indexed');
+    timings.imageIndexMs=Math.round(window.performance.now()-imageIndexAt);
     clickTool('Buscar similitudes');
     await waitFor(()=>document.querySelector('.file-tools-body .tools-results')?.textContent.includes('similitud'),'image pair from hashes');
     clickTool('Comparar lado a lado');
@@ -1267,8 +1388,10 @@
       await pickPowerContext(imageLeft,[imageLeft,imageRight],'Convertir archivos…');
       await waitFor(()=>document.querySelector('.file-tools-fields select'),'conversion settings');
       [...document.querySelectorAll('.file-tools-fields select')][1].value='jpeg';
+      const conversionAt=window.performance.now();
       clickTool('Iniciar conversión');
       await waitFor(()=>document.querySelector('.tools-conversion-results')?.textContent.includes('imagen origen (2).jpg'),'native conversion output');
+      timings.imageConversionMs=Math.round(window.performance.now()-conversionAt);
       check('Batch conversion keeps both origins and puts numbered outputs next to occupied names',
         (await api.stat(imageLeft)).ok===1&&(await api.stat(imageRight)).ok===1&&
         (await api.stat(productDir+'/imagen origen.jpg')).stats.size===14&&
@@ -1353,11 +1476,13 @@
     await nav(root);
     const listSize=await api.loadCfg('smoke-list-size',12000);
     timings.listingEntries=listSize;
+    pauseMarkup();
     const navigationAt=window.performance.now();
     await nav(root+'/grande');
     timings.firstPageMs=Math.round(window.performance.now()-navigationAt);
     await waitFor(()=>!focusedPane().paging&&ct().filtered.length===listSize,'virtual folder enumeration',600);
     timings.completeListingMs=Math.round(window.performance.now()-navigationAt);
+    watchMarkup();
     for(const view of ['grid','list','tiles']){
       setVM(view);moveCursor('end',false);
       check('Virtual '+view+' reveals End with bounded DOM',ct().cursor.endsWith(String(listSize-1).padStart(5,'0')+'.item')&&!!tileForPath(focusedPane(),ct().cursor)&&focusedPane().el.querySelectorAll('[data-path]').length<700);
@@ -1573,6 +1698,10 @@
     check('Sidebar split action shows the folder beside the current one',splitOn&&panes.length===2&&ct().path===root+'/Escritorio');
     toggleSplit();await sleep(100);
     await nav(root+'/nested');
+    pauseMarkup();auditMarkup(document.documentElement);
+    clean('No inline event handler appeared while exercising the explorer',inlineFound);
+    clean('Every delegated action in the live DOM is registered',unknownActions);
+    clean('No CSP violation while exercising the explorer',cspViolations);
     clearTimeout(_sessTmr);
     const expectedSession=sessionData();
     // Store an intentionally stale snapshot. The real close handler must replace it.

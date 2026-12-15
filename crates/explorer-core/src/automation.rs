@@ -832,6 +832,10 @@ fn simulate_limited(
             let entry = entry.map_err(|e| e.to_string())?;
             let path = source.join(entry.file_name());
             let anchored = entry.path();
+            if path.to_str().is_none() {
+                skip(source, "Nombre no representable en UTF-8");
+                continue;
+            }
             if rule.action == Operation::Rename
                 && rule
                     .argument
@@ -839,10 +843,6 @@ fn simulate_limited(
                     .is_some_and(|prefix| entry.file_name().to_string_lossy().starts_with(prefix))
             {
                 skip(&path, "El nombre ya tiene el prefijo de esta regla");
-                continue;
-            }
-            if path.to_str().is_none() {
-                skip(source, "Nombre no representable en UTF-8");
                 continue;
             }
             if protected(&path, core) || rule.excluded.iter().any(|dir| path.starts_with(dir)) {
@@ -1237,6 +1237,39 @@ mod tests {
         }
         assert!(simulate(&core, &rule, &AtomicBool::new(true), |_, _| {}).is_err());
     }
+
+    #[test]
+    fn rename_preview_skips_non_utf8_names_even_with_the_rule_prefix() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let (_root, core, mut spec) = fixture();
+        let source = PathBuf::from(spec["sources"][0].as_str().unwrap());
+        let invalid = source.join(std::ffi::OsStr::from_bytes(b"lista-\xff.pdf"));
+        let valid = source.join("uno.pdf");
+        fs::write(&invalid, b"nombre de bytes").unwrap();
+        fs::write(&valid, b"documento").unwrap();
+        spec["action"] = json!("rename");
+        spec["destination"] = Value::Null;
+        spec["argument"] = json!("lista-");
+
+        let result = simulate(
+            &core,
+            &serde_json::from_value(spec).unwrap(),
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(result["operations"], 1);
+        assert_eq!(result["omittedCount"], 1);
+        assert_eq!(result["omitted"][0]["path"], json!(source));
+        assert_eq!(
+            result["omitted"][0]["reason"],
+            "Nombre no representable en UTF-8"
+        );
+        assert_eq!(fs::read(invalid).unwrap(), b"nombre de bytes");
+        assert_eq!(fs::read(valid).unwrap(), b"documento");
+    }
+
     #[test]
     fn symlink_roots_and_nested_destination_links_fail_closed() {
         let (root, core, mut spec) = fixture();
@@ -1308,12 +1341,12 @@ mod tests {
     #[test]
     fn music_tags_are_data_and_cannot_escape_the_destination() {
         let (_root, core, mut spec) = fixture();
+        if !crate::test_support::tools("automation::music_tags", &["ffmpeg", "ffprobe"]) {
+            return;
+        }
         let Some(ffmpeg) = gio::glib::find_program_in_path("ffmpeg") else {
             return;
         };
-        if gio::glib::find_program_in_path("ffprobe").is_none() {
-            return;
-        }
         let src = PathBuf::from(spec["sources"][0].as_str().unwrap());
         let destination = PathBuf::from(spec["destination"].as_str().unwrap());
         for (name, artist) in [("uno", "Artista"), ("dos", "../escape")] {

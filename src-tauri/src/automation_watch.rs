@@ -520,6 +520,12 @@ mod tests {
                     .count(),
                 1
             );
+            core.call("setToolEnabled", json!(["automation", false]))
+                .unwrap();
+            scheduler.reload(core.clone()).unwrap();
+            assert!(scheduler.0.lock().unwrap().is_none());
+            core.call("setToolEnabled", json!(["automation", true]))
+                .unwrap();
             core.call("automationMode", json!([{"mode":"manual"},id,2]))
                 .unwrap();
             scheduler.reload(core.clone()).unwrap();

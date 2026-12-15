@@ -64,12 +64,15 @@ fn run(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
         "connectionList" | "connectionSave" | "connectionRemove" | "connectionMount" => {
             crate::connections::profile_call(core, mode, args.get(2).unwrap_or(&Value::Null))
         }
-        "git" => crate::git::short_status(path),
+        "git" => crate::git::short_status(core, path),
         "gitPanel" => crate::git::panel(
             core,
             path,
             args.get(2).is_some_and(|v| v["refresh"] == true),
         ),
+        "gitTrust" => {
+            crate::git::set_trust(core, path, args.get(2).ok_or("Falta la autorización Git")?)
+        }
         "gitDetail" => crate::git::detail(core, path, args.get(2).ok_or("Falta la selección Git")?),
         "versions" => {
             let mut versions = Vec::new();
