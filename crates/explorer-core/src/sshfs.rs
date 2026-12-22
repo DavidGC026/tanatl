@@ -1,6 +1,7 @@
 //! Linux SSHFS mounts with explicit host-key confirmation and in-memory credentials.
 mod compat;
 pub(crate) use compat::publication_error;
+pub(crate) mod exec;
 mod process;
 mod publication;
 pub(crate) use publication::rename_noreplace;
@@ -60,15 +61,7 @@ pub(crate) fn controlled(
         if method == "netProbe" {
             return Ok(probe(&loc));
         }
-        let directory = core.config_dir.join("sshfs");
-        if directory
-            .to_string_lossy()
-            .contains([',', '%', '$', '"', '\\'])
-            || directory.to_string_lossy().chars().any(char::is_control)
-        {
-            return Err(failure("config"));
-        }
-        private_dir(&directory).map_err(|_| failure("config"))?;
+        let directory = storage_directory(core)?;
         if method == "netTrustHost" {
             return Ok(trust::confirm(&directory, &loc, &args[0]));
         }
@@ -80,6 +73,20 @@ pub(crate) fn controlled(
         }
     })();
     Some(Ok(result.unwrap_or_else(|error| error)))
+}
+
+/// Private folder with the pinned host keys and mounts, safe to name in SSH options.
+fn storage_directory(core: &ExplorerCore) -> Result<PathBuf, Value> {
+    let directory = core.config_dir.join("sshfs");
+    if unsafe_in_options(&directory) {
+        return Err(failure("config"));
+    }
+    private_dir(&directory).map_err(|_| failure("config"))?;
+    Ok(directory)
+}
+fn unsafe_in_options(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    text.contains([',', '%', '$', '"', '\\']) || text.chars().any(char::is_control)
 }
 
 struct Request;
@@ -213,6 +220,7 @@ pub(super) fn failure(code: &str) -> Value {
         "noshare" => "Esa carpeta SSH ya no está disponible. Pulsa Ver carpetas para actualizar la lista.",
         "busy" => "Hay varias conexiones SSH en curso. Espera un momento y vuelve a intentar.",
         "limit" => "La respuesta SSH excedió el límite permitido. Elige una carpeta con menos entradas.",
+        "noshell" => "Esta cuenta sólo permite archivos. Para ver el estado del servidor necesita una consola SSH.",
         "timeout" => "El servidor SSH tardó demasiado en responder. Revisa la conexión y vuelve a intentar.",
         _ => "No fue posible contactar al servidor SSH. Revisa el servidor y el puerto.",
     };
@@ -488,6 +496,65 @@ fn enumerate(
     Ok(json!({"ok":1,"shares":shares}))
 }
 
+/// Every SSH client Tanatl starts accepts only the host key the user confirmed.
+fn host_options(directory: &Path, key: &trust::HostKey) -> Vec<String> {
+    vec![
+        "StrictHostKeyChecking=yes".into(),
+        format!(
+            "UserKnownHostsFile=\"{}\"",
+            trust::known_file(directory).display()
+        ),
+        "GlobalKnownHostsFile=/dev/null".into(),
+        "UpdateHostKeys=no".into(),
+        "VerifyHostKeyDNS=no".into(),
+        "ConnectTimeout=7".into(),
+        "ConnectionAttempts=1".into(),
+        "ServerAliveInterval=5".into(),
+        "ServerAliveCountMax=2".into(),
+        "PermitLocalCommand=no".into(),
+        format!(
+            "HostKeyAlgorithms={}",
+            if key.kind == "ssh-rsa" {
+                "rsa-sha2-512"
+            } else {
+                &key.kind
+            }
+        ),
+    ]
+}
+
+/// Agent and private keys offered by a profile without a password.
+fn key_options(core: &ExplorerCore, loc: &Location, command: &mut Command) -> Result<(), Value> {
+    if let Some(agent) = crate::network_keys::agent_socket() {
+        command.env("SSH_AUTH_SOCK", agent);
+    }
+    if unsafe_in_options(&core.home_dir) {
+        return Err(failure("config"));
+    }
+    let defaults = [
+        "id_ed25519",
+        "id_ecdsa",
+        "id_rsa",
+        "id_ed25519_sk",
+        "id_ecdsa_sk",
+    ];
+    let explicit = [loc.identity.as_str()];
+    let names = if loc.identity.is_empty() {
+        defaults.as_slice()
+    } else {
+        crate::network_keys::identity_file(core, &loc.identity).map_err(|_| failure("config"))?;
+        command.args(["-o", "IdentitiesOnly=yes"]);
+        explicit.as_slice()
+    };
+    for name in names {
+        command.arg("-o").arg(format!(
+            "IdentityFile=\"{}\"",
+            core.home_dir.join(".ssh").join(name).display()
+        ));
+    }
+    Ok(())
+}
+
 fn start(
     core: &ExplorerCore,
     directory: &Path,
@@ -502,74 +569,17 @@ fn start(
         command.args(["-o", "ro"]);
     }
     command.args(["-f", "-F", "/dev/null", "-p", &loc.port.to_string()]);
-    for option in [
-        "StrictHostKeyChecking=yes".to_string(),
-        format!(
-            "UserKnownHostsFile=\"{}\"",
-            trust::known_file(directory).display()
-        ),
-        "GlobalKnownHostsFile=/dev/null".into(),
-        "UpdateHostKeys=no".into(),
-        "VerifyHostKeyDNS=no".into(),
-        "ConnectTimeout=7".into(),
-        "ConnectionAttempts=1".into(),
-        "ServerAliveInterval=5".into(),
-        "ServerAliveCountMax=2".into(),
+    for option in host_options(directory, key).into_iter().chain([
         "NumberOfPasswordPrompts=1".into(),
-        "PermitLocalCommand=no".into(),
         "idmap=user".into(),
         "nosuid".into(),
         "nodev".into(),
         format!("fsname={source}"),
-        format!(
-            "HostKeyAlgorithms={}",
-            if key.kind == "ssh-rsa" {
-                "rsa-sha2-512"
-            } else {
-                &key.kind
-            }
-        ),
-    ] {
+    ]) {
         command.arg("-o").arg(option);
     }
     if loc.password.is_empty() {
-        if let Some(agent) = crate::network_keys::agent_socket() {
-            command.env("SSH_AUTH_SOCK", agent);
-        }
-        if core
-            .home_dir
-            .to_string_lossy()
-            .contains([',', '%', '$', '"', '\\'])
-            || core
-                .home_dir
-                .to_string_lossy()
-                .chars()
-                .any(char::is_control)
-        {
-            return Err(failure("config"));
-        }
-        let defaults = [
-            "id_ed25519",
-            "id_ecdsa",
-            "id_rsa",
-            "id_ed25519_sk",
-            "id_ecdsa_sk",
-        ];
-        let explicit = [loc.identity.as_str()];
-        let names = if loc.identity.is_empty() {
-            defaults.as_slice()
-        } else {
-            crate::network_keys::identity_file(core, &loc.identity)
-                .map_err(|_| failure("config"))?;
-            command.args(["-o", "IdentitiesOnly=yes"]);
-            explicit.as_slice()
-        };
-        for name in names {
-            command.arg("-o").arg(format!(
-                "IdentityFile=\"{}\"",
-                core.home_dir.join(".ssh").join(name).display()
-            ));
-        }
+        key_options(core, loc, &mut command)?;
         command.args([
             "-o",
             "BatchMode=yes",

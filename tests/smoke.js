@@ -1005,8 +1005,29 @@
         }
       }
 
+      // The control center reads the real server over SSH, without mounting it.
+      const profile=(await api.netServerSave({...loc,name:'Servidor de prueba',policy:'open'})).server;
+      await NetworkView.reload();
+      document.querySelector('#sidebar [data-on-click="navControl"]').click();
+      const serverCard=()=>[...document.querySelectorAll('.cc-card')].find(card=>card.querySelector('h3').textContent==='Servidor de prueba');
+      await waitFor(()=>serverCard()?.querySelectorAll('[role=meter]').length===3,'SSH metrics in the control center');
+      check('Control center shows CPU, memory and disk of a real SSH server',[...serverCard().querySelectorAll('[role=meter]')].every(m=>Number(m.getAttribute('aria-valuenow'))<=100));
+      serverCard().querySelector('.nr-primary').click();
+      await waitFor(()=>document.querySelector('.cc-dialog'),'server details');
+      check('Server details list its real disks',[...document.querySelectorAll('.cc-dialog caption')].some(c=>c.textContent==='Discos'));
+      document.querySelector('.cc-dialog').close();
+      check('The interface cannot smuggle options into a remote log request',(await api.serverLog(profile.id,'unit','--help;id',{expectedEpoch:NetworkView.epoch})).ok===0);
+      const fullHeight=innerHeight;
+      [...serverCard().querySelectorAll('button')].find(b=>b.textContent==='Terminal').click();
+      await waitFor(()=>innerHeight<fullHeight-100,'SSH terminal opens');
+      check('The SSH terminal opens in the embedded panel',true);
+      openTerminalHere(undefined,true);await waitFor(()=>innerHeight===fullHeight,'SSH terminal hides');
       await nav(root);
     }
+    document.querySelector('#sidebar [data-on-click="navControl"]').click();
+    await waitFor(()=>document.querySelectorAll('.cc-section').length===3,'control center');
+    check('Control center offers servers, NAS and cloud from the sidebar',ct().path==='tanatl:panel'&&document.querySelector('#abar [data-on-click="up"]').disabled&&document.querySelectorAll('.cc-empty,.cc-grid').length===3);
+    await goBack();await waitFor(()=>ct().path===root,'leave control center');
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');
     const first = tabs.length; addTab(root + '/created');

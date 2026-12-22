@@ -109,6 +109,7 @@
     configure(options) { callbacks = options || {}; },
     refresh,
     statusFor,
+    get mounts() { return mounts; },
     unmount,
   });
 })();

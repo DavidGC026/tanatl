@@ -318,6 +318,28 @@ fn wallet_state(key: &str) -> Option<(bool, bool)> {
         )
     })
 }
+/// Profile with its password from this session or the wallet. `quiet` never asks
+/// the desktop to unlock the wallet. The error is a response for the interface.
+fn credentials(core: &ExplorerCore, s: &Server, quiet: bool) -> Result<Value, Value> {
+    let mut loc = json!(s);
+    let cached = core.servers.passwords.lock().unwrap().get(&s.id).cloned();
+    if let Some(p) = cached {
+        loc["pass"] = json!(p);
+    } else if s.wallet {
+        if quiet && !wallet_ready(s) {
+            return Err(json!({"ok":0,"code":"wallet","error":"El llavero está bloqueado."}));
+        }
+        match wallet("lookup", s, None) {
+            Ok(p) => loc["pass"] = json!(p),
+            Err(e) => return Err(json!({"ok":0,"code":"wallet","error":e})),
+        }
+    } else if s.kind == "smb" && !s.user.is_empty() {
+        return Err(
+            json!({"ok":0,"code":"auth","error":"Introduce la contraseña de este equipo."}),
+        );
+    }
+    Ok(loc)
+}
 fn open(
     core: &ExplorerCore,
     s: &Server,
@@ -325,21 +347,10 @@ fn open(
     quiet: bool,
     epoch: u64,
 ) -> Result<Value, String> {
-    let mut loc = json!(s);
-    let cached = core.servers.passwords.lock().unwrap().get(&s.id).cloned();
-    if let Some(p) = cached {
-        loc["pass"] = json!(p);
-    } else if s.wallet {
-        if quiet && !wallet_ready(s) {
-            return Ok(json!({"ok":0,"code":"wallet","error":"El llavero está bloqueado."}));
-        }
-        match wallet("lookup", s, None) {
-            Ok(p) => loc["pass"] = json!(p),
-            Err(e) => return Ok(json!({"ok":0,"code":"wallet","error":e})),
-        }
-    } else if s.kind == "smb" && !s.user.is_empty() {
-        return Ok(json!({"ok":0,"code":"auth","error":"Introduce la contraseña de este equipo."}));
-    }
+    let mut loc = match credentials(core, s, quiet) {
+        Ok(loc) => loc,
+        Err(failure) => return Ok(failure),
+    };
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let valid = || {
         let Ok(guard) = registry_lock(core) else {
@@ -410,6 +421,10 @@ pub(crate) fn call(
             | "netServerForget"
             | "netRecentRemove"
             | "netServerRemove"
+            | "serverHealth"
+            | "serverLog"
+            | "serverRestart"
+            | "serverTerminal"
     ) {
         return None;
     }
@@ -507,6 +522,27 @@ pub(crate) fn call(
         let s = get(core, id)?;
         if method == "netServerRemove" {
             return remove_server(core, &guard, &s, clear_wallet);
+        }
+        if method.starts_with("server") {
+            drop(guard);
+            if s.kind != "sshfs" {
+                return Err("Este equipo no tiene una conexión SSH.".into());
+            }
+            let quiet = args.last().is_some_and(|o| o["quiet"] == true);
+            // The terminal asks for the password itself: nothing is read from the wallet.
+            let loc = if method == "serverTerminal" {
+                json!(s)
+            } else {
+                match credentials(core, &s, quiet) {
+                    Ok(loc) => loc,
+                    Err(failure) => return Ok(failure),
+                }
+            };
+            let result = crate::server_health::call(core, method, &loc, args)?;
+            if registry_lock(core)?.epoch != epoch {
+                return Err("Cambió el perfil durante la consulta.".into());
+            }
+            return Ok(result);
         }
         // Release only for remote I/O. Recheck the generation before publishing its result.
         if matches!(method, "netServerOpen" | "netFolderOpen") {

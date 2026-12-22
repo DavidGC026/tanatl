@@ -19,6 +19,7 @@ const calls = [], asked = [], errors = [];
 let answers = [], runs = [], preview;
 const pair = { id: 'par', local: '/datos/pc', account: 'Prueba', remote: 'datos', provider: 'webdav', lastSuccess: 1, lastAttempt: 1, automatic: false };
 const context = vm.createContext({
+  ControlCenter:{redraw(){}},
   console,
   document: { createElement: tag => new FakeNode(tag), querySelector: () => null, getElementById: () => ({ open: false }) },
   panes: [], tabOfPane: () => null, NetworkView: { root: 'red:', paint() {} }, navPane() {},

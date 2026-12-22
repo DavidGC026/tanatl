@@ -21,6 +21,7 @@ const CloudSync=(()=>{
       const t=tabOfPane(pane);
       if(t?.path===NetworkView.root&&(allNetworkRoots||t.networkSection==='Nube'))NetworkView.paint(pane);
     }
+    ControlCenter.redraw();
   }
   function schedule(){
     clearTimeout(timer);
@@ -395,5 +396,5 @@ const CloudSync=(()=>{
     }catch(e){resume();throw e;}
   }
   function resume(){closing=false;schedule();}
-  return {render,add,load,refresh,openSettings,changeSetting,beforeClose,resume,get enabled(){return enabled;}};
+  return {render,add,load,refresh,openSettings,changeSetting,beforeClose,resume,setup,sync,busy:p=>p.running||active.has(p.id),get enabled(){return enabled;},get pairs(){return pairs;},get accounts(){return accounts;},get accountError(){return accountError;}};
 })();

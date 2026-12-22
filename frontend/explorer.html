@@ -124,6 +124,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <link rel="stylesheet" href="network-management.css">
 <link rel="stylesheet" href="file-tools.css">
 <link rel="stylesheet" href="computer-view.css">
+<link rel="stylesheet" href="control-center.css">
 <link rel="stylesheet" href="shell.css">
 </head>
 <body>
@@ -164,6 +165,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="cloud-sync.js"></script>
 <script src="network-view.js"></script>
 <script src="computer-view.js"></script>
+<script src="control-center.js"></script>
 <script src="file-tools.js"></script>
 <script src="virtual-folders.js"></script>
 
@@ -173,12 +175,12 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 window.PowerTools={open(...args){return import('./power-tools.js').then(()=>window.PowerTools.open(...args));}};
 const nameCollator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function natCmp(a,b){return nameCollator.compare(a,b);}
-// Pages that are not folders (Red, Este equipo): never passed to the filesystem, watchers or transfers.
-const virtualPages=[NetworkView,ComputerView];
+// Pages that are not folders (Red, Este equipo, Centro de control): never passed to the filesystem, watchers or transfers.
+const virtualPages=[NetworkView,ComputerView,ControlCenter];
 function virtualPage(path){return virtualPages.find(page=>page.isPage(path))||null;}
 function isVirtualPage(path){return !!virtualPage(path);}
 function virtualLabel(path){return virtualPage(path)?.label(path)||'';}
-function virtualIcon(path){return ComputerView.isPage(path)?'computer':'network';}
+function virtualIcon(path){return ComputerView.isPage(path)?'computer':ControlCenter.isPage(path)?'server':'network';}
 
 let tabs=[],qp={},bm={favourites:[],bookmarks:[]},settings={theme:'dvg'},sortPrefs={},netLoc={locations:[]},tc=0;
 let settingsSaves=Promise.resolve();
@@ -535,7 +537,7 @@ function renderTB(){
   renderViewToggle();
   const network=NetworkView.isPage(t.path);document.body.classList.toggle('nr-context',isVirtualPage(t.path)&&!splitOn);
   document.body.classList.toggle('nr-compact',settings.networkDensity==='compact');
-  if(ComputerView.isPage(t.path)){
+  if(ComputerView.isPage(t.path)||ControlCenter.isPage(t.path)){
     document.getElementById('toolbar').innerHTML=`<button class="tb" data-on-click="toggleSplit">${DvgIcons.action('split')} Dividir</button><button class="tb" data-on-click="refreshPane">${DvgIcons.action('refresh')} Actualizar</button><button class="tb" data-on-click="showTransfers">Tareas</button>`;
     return;
   }
@@ -1001,6 +1003,8 @@ if(window.api&&window.api.onRefresh) window.api.onRefresh(()=>refreshAllPanes().
 
 function renderABar(){const t=ct(),virtual=isVirtualPage(t.path), origin=NetworkView.mountOrigin(t),parts=t.path.split('/').filter(Boolean);let ph=`<span class="ps${!parts.length?' c':''}" data-on-click="nav" data-path="/">/</span>`;let acc='';for(let i=0;i<parts.length;i++){acc+='/'+parts[i];ph+=`<span class="psep">›</span><span class="ps${i===parts.length-1?' c':''}" data-on-click="nav" data-path="${escAttr(acc)}">${escAttr(parts[i])}</span>`}if(ComputerView.isPage(t.path)){
     ph=`<button class="ps" data-on-click="navComputer">Este equipo</button>`;
+  }else if(ControlCenter.isPage(t.path)){
+    ph=`<button class="ps" data-on-click="navControl">Centro de control</button>`;
   }else if(virtual||origin?.[1]){
     ph=`<button class="ps" data-on-click="navNetwork">Red</button>`;
     const id=origin?.[1]||t.path.slice(NetworkView.root.length+1);
@@ -1012,7 +1016,7 @@ function renderABar(){const t=ct(),virtual=isVirtualPage(t.path), origin=Network
         for(const n of names){acc+='/'+n;ph+=`<span class="psep">›</span><button class="ps" data-on-click="nav" data-path="${escAttr(acc)}">${escAttr(n)}</button>`;}
       }
     }
-  }document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" data-on-click="back" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" data-on-click="forward" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" data-on-click="up" ${ComputerView.isPage(t.path)?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" data-on-click="editAddress" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox" ${virtual?'style="display:none"':''}><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" ${virtual?'hidden disabled':''} value="${escAttr(t.search||'')}" data-on-input="search" data-on-keydown="searchKey" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
+  }document.getElementById('abar').innerHTML=`<button class="nb" title="Atrás" aria-label="Atrás" data-on-click="back" ${t.hi<=0?'disabled':''}>${DvgIcons.action('back')}</button><button class="nb" title="Adelante" aria-label="Adelante" data-on-click="forward" ${t.hi>=t.hist.length-1?'disabled':''}>${DvgIcons.action('forward')}</button><button class="nb" title="Subir una carpeta" aria-label="Subir una carpeta" data-on-click="up" ${ComputerView.isPage(t.path)||ControlCenter.isPage(t.path)?'disabled':''}>${DvgIcons.action('up')}</button><div class="pb" data-on-click="editAddress" title="Escribir una ruta (Ctrl+L)">${ph}</div><div class="sbox" ${virtual?'style="display:none"':''}><span style="font-size:13px;color:var(--t3)">${DvgIcons.action('search')}</span><input id="searchBox" ${virtual?'hidden disabled':''} value="${escAttr(t.search||'')}" data-on-input="search" data-on-keydown="searchKey" placeholder="Buscar en ${escAttr(t.path.split('/').filter(Boolean).pop()||'/')}"><span class="sspin" title="Buscando en subcarpetas"></span></div>`;updateSearchIndicator()}
 // Enter = search subfolders now (skip the debounce); Escape = clear the search and return to the folder.
 // The box comes from the delegated action: e.currentTarget is the container there.
 function searchKey(e,box){
@@ -1116,6 +1120,7 @@ function renderSB(){
   const folderName=(p,fallback)=>p===qp.home||p===qp.trash?fallback:(p.split('/').filter(Boolean).pop()||fallback);
   const quick=[{n:'Escritorio',i:'computer',p:qp.desktop},{n:'Documentos',i:'folder-documents',p:qp.documents},{n:'Descargas',i:'folder-downloads',p:qp.downloads},{n:'Música',i:'folder-music',p:qp.music},{n:'Imágenes',i:'folder-pictures',p:qp.pictures},{n:'Videos',i:'folder-videos',p:qp.videos}];
   let h=item(qp.home,'Inicio',DvgIcons.asset('folder-home'),`data-on-click="nav" data-path="${escAttr(qp.home)}"${sbFolderAttrs()}`);
+  h+=`<button class="si nr-shortcut${t.path===ControlCenter.root?' a':''}" data-on-click="navControl"><span class="ico ico-action">${DvgIcons.action('pulse')}</span><span class="sn">Centro de control</span></button>`;
   h+=`<div class="sb-sep"></div><div class="st">Acceso rápido <button title="Anclar la carpeta actual a Acceso rápido" aria-label="Anclar la carpeta actual" data-on-click="addFavorite">${DvgIcons.action('pin')}</button></div>`;
   for(const q of quick)if(q.p)h+=item(q.p,folderName(q.p,q.n),DvgIcons.asset(q.i),`data-on-click="nav" data-path="${escAttr(q.p)}"${sbFolderAttrs()}`);
   // Favoritos and Marcadores keep their own lists; they appear together like pinned folders.
@@ -1442,6 +1447,7 @@ function spaceText(path){
 function updStat(){
   const t=ct();if(!t)return;
   if(ComputerView.isPage(t.path)){document.getElementById('status').textContent=ComputerView.status();return;}
+  if(ControlCenter.isPage(t.path)){document.getElementById('status').textContent=ControlCenter.status();return;}
   if(NetworkView.isPage(t.path)){document.getElementById('status').textContent=NetworkView.label(t.path);return;}
   const selection=selectedEntries(t),count=selection.length;
   syncPreviewSelection(selection);
@@ -1492,7 +1498,7 @@ function openPhotosGallery(){api.openPhotos(ct().path,'',[])}
 function goBack(){const t=ct();if(t&&t.hi>0){t.hi--;nav(t.hist[t.hi],false)}}
 function goFwd(){const t=ct();if(t&&t.hi<t.hist.length-1){t.hi++;nav(t.hist[t.hi],false)}}
 function goUp(){const t=ct();if(!t)return;
-  if(ComputerView.isPage(t.path))return;
+  if(ComputerView.isPage(t.path)||ControlCenter.isPage(t.path))return;
   if(NetworkView.isPage(t.path)){if(t.path!==NetworkView.root)return nav(NetworkView.root);return;}
   const origin=NetworkView.mountOrigin(t);if(origin&&origin[0]===t.path)return nav(origin[1]?NetworkView.route(origin[1]):NetworkView.root);
   // Como en Windows: subir desde la raíz lleva a la lista de unidades.
@@ -2109,6 +2115,7 @@ function hideCtx(){
     nav:(e,n)=>nav(path(n)),
     navNetwork:()=>nav(NetworkView.root),
     navComputer:()=>nav(ComputerView.root),
+    navControl:()=>nav(ControlCenter.root),
     trash:()=>FileTools.trash(),
     trashCtx:e=>showTrashCtx(e),
     sbCtx:(e,n)=>showSbCtx(e,path(n)),

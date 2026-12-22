@@ -21,7 +21,7 @@ const NetworkView=(()=>{
     const b=node('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve().then(action).catch(showAppError));return b;
   }
   function checked(r){if(!r?.ok)throw Error(r?.error||'La operación de red no se pudo completar.');return r;}
-  function redraw(){for(const pane of panes){if(isPage(tabOfPane(pane)?.path))paint(pane);}if(ct())renderSB();}
+  function redraw(){for(const pane of panes){if(isPage(tabOfPane(pane)?.path))paint(pane);}ControlCenter.redraw();if(ct())renderSB();}
   async function reload(){
     const gen=++reloadVersion,r=checked(await api.netServers());if(gen!==reloadVersion)return;
     epoch=r.epoch??0;servers=r.servers.map(s=>({...s,expectedEpoch:epoch}));
@@ -224,6 +224,13 @@ const NetworkView=(()=>{
       await connect(pane,server);
     }
   }
+  // Abre una carpeta compartida sin listar antes el equipo entero.
+  function openShare(server,share){
+    const pane=focusedPane(),tab=tabOfPane(pane),path=tab.path;
+    return withFolder(server,{share,parts:[]},r=>{
+      if(tabOfPane(pane)===tab&&tab.path===path)return mounted(pane,server.id,r.mountPath,share,r.path);
+    });
+  }
   function rememberResult(s,r){listings.set(s.id,{shares:r.shares||[],path:r.mountPath||'',error:null});}
   async function connect(pane,s,share){
     const t=tabOfPane(pane),path=t.path, ticket=t.networkTicket=(t.networkTicket||0)+1;
@@ -379,7 +386,7 @@ const NetworkView=(()=>{
   function refreshBadges(){
     for(const badge of document.querySelectorAll('.nr-card .nr-state'))badge.refreshState();
   }
-  return {get epoch(){return epoch;},redraw,removeServer,root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
+  return {get epoch(){return epoch;},get servers(){return servers;},enter,openShare,redraw,removeServer,root,route,isPage,label,appendPins,pinPath,pinAction,dropTarget,refreshBadges,load,paint,section,reload,refresh,appendSidebar,mountOrigin,mounted,rememberResult,openLegacyFolder};
 })();
 
 async function showServerDialog(saved=null,onConnected=null,legacy=null,seed=null){

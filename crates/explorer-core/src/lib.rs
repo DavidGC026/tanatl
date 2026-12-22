@@ -27,6 +27,7 @@ pub mod performance;
 pub mod portable;
 mod quick_preview;
 pub mod search;
+mod server_health;
 mod sshfs;
 mod storage;
 #[cfg(test)]
@@ -337,6 +338,9 @@ impl ExplorerCore {
                     network::unmount_path(path)
                 },
             );
+        }
+        if method == "netSpace" {
+            return server_health::mount_space(self, string_arg(args, 0)?);
         }
         if method == "netStatus" {
             let mut mounts = sshfs::list_mounted(self);

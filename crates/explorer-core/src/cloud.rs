@@ -186,6 +186,8 @@ fn execute_with(mut c: Command, log_limit: usize) -> Result<(Vec<u8>, Vec<u8>), 
         "La sincronización se detuvo sin terminar. Revisa ambas carpetas y vuelve a sincronizar manualmente para reanudarla."
     } else if err.contains("401") || err.contains("403") || err.contains("invalid_grant") {
         "El servicio rechazó el acceso. Revisa la autorización de la cuenta en rclone."
+    } else if err.contains("support about") {
+        "Este servicio no informa cuánto espacio tiene disponible."
     } else if err.contains("lock file") {
         "Hay una sincronización pendiente para estas carpetas. Espera antes de reintentar."
     } else if err.contains("password") && err.contains("config") {
@@ -270,6 +272,28 @@ fn folder_list(core: &ExplorerCore, args: &[Value]) -> Result<Value, String> {
     folders.sort_unstable();
     folders.dedup();
     Ok(json!({"ok":1,"folders":folders}))
+}
+
+/// Quota of an account. Fields the service does not report are null: Nextcloud
+/// accounts without a limit, for example, have no total.
+fn usage(core: &ExplorerCore, account: &str) -> Result<Value, String> {
+    let kind = provider(core, account)?;
+    let mut c = auth::account_command(core, account)?;
+    c.args(["--timeout", "20s", "about", "--json", "--"])
+        .arg(location(account, ""));
+    let reply: Value = serde_json::from_slice(&execute(c)?)
+        .map_err(|_| "rclone no devolvió el espacio de la cuenta.")?;
+    let mut result = quota(&reply);
+    result["account"] = json!(account);
+    result["provider"] = json!(kind);
+    Ok(result)
+}
+/// Services omit what they do not measure: absent is `null`, never zero.
+fn quota(quota: &Value) -> Value {
+    let bytes = |key: &str| quota[key].as_u64();
+    let (used, free) = (bytes("used"), bytes("free"));
+    let total = bytes("total").or_else(|| Some(used?.saturating_add(free?)));
+    json!({"ok":1,"total":total,"used":used,"free":free,"trashed":bytes("trashed")})
 }
 
 fn overlaps(a: &Path, b: &Path) -> bool {
@@ -883,7 +907,12 @@ pub(crate) fn call(
     // Browsing and the account wizard can invoke rclone before taking a registry lock.
     if matches!(
         method,
-        "cloudAccounts" | "cloudSetupBegin" | "cloudSetup" | "cloudFolders" | "cloudAdd"
+        "cloudAccounts"
+            | "cloudSetupBegin"
+            | "cloudSetup"
+            | "cloudFolders"
+            | "cloudAdd"
+            | "cloudUsage"
     ) {
         if let Err(err) = require_enabled(core) {
             return Some(Err(err));
@@ -896,6 +925,7 @@ pub(crate) fn call(
         "cloudSetup" => auth::setup(core, args),
         "cloudSetupCancel" => auth::cancel(core, string_arg(args, 0).unwrap_or("")),
         "cloudFolders" => folder_list(core, args),
+        "cloudUsage" => usage(core, string_arg(args, 0).unwrap_or_default()),
         "cloudAdd" => add(core, args),
         "cloudRun" => run(core, args),
         "cloudPairs" | "cloudAutomatic" | "cloudRemove" => edit(core, method, args),
@@ -908,6 +938,19 @@ pub(crate) fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_distinguishes_unknown_from_empty() {
+        let full = quota(&json!({"total":15,"used":9,"free":6,"trashed":1}));
+        assert_eq!((&full["total"], &full["trashed"]), (&json!(15), &json!(1)));
+        // Nextcloud reports used and free; the total follows from both.
+        assert_eq!(quota(&json!({"used":9,"free":6}))["total"], 15);
+        assert_eq!(quota(&json!({"used":0}))["used"], 0);
+        for key in ["total", "used", "free", "trashed"] {
+            assert!(quota(&json!({}))[key].is_null(), "{key}");
+        }
+        assert!(quota(&json!({"used":9}))["total"].is_null());
+    }
 
     #[test]
     fn paths_and_account_names_remain_literal() {

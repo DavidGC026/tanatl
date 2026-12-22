@@ -53,6 +53,19 @@
       document.querySelector('.ui-dialog-accept').click();
       await listing;
       if(!_enumShares.includes('folder with spaces'))throw new Error('The isolated SSH fixture is not available');
+    } else if (cfg.scene === 'control') {
+      // Disposable SSH account; the fixture's key is trusted only when it matches cfg.fingerprint.
+      const id=(await api.netServerSave({type:'sshfs',name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||2226,user:'fluentfixture',pass:'FluentFixtureOnly-2026',policy:'open'})).server.id;
+      await NetworkView.reload();
+      const epoch={expectedEpoch:NetworkView.epoch},first=await api.serverHealth(id,epoch);
+      if(first.code==='hostkey'){
+        if(first.fingerprint!==cfg.fingerprint)throw new Error('Unexpected SSH fixture fingerprint');
+        await api.netTrustHost({type:'sshfs',host:'127.0.0.1',port:cfg.networkPort||2226,trustToken:first.trustToken});
+      }
+      await nav(ControlCenter.root);
+      for(let i=0;i<150&&document.querySelectorAll('.cc-card [role=meter]').length<3;i++)await sleep(100);
+      if(document.querySelectorAll('.cc-card [role=meter]').length<3)throw new Error('The SSH fixture did not report its health');
+      if(cfg.detail)ControlCenter.showDetail(NetworkView.servers.find(s=>s.id===id));
     } else if (cfg.scene === 'network') {
       showNetDlg({name:'Servidor de prueba',host:'127.0.0.1',port:cfg.networkPort||1446,user:'root',domain:'WORKGROUP'});
       document.getElementById('nPass').value='FluentFixtureOnly-2026';

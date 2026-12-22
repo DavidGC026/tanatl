@@ -1,6 +1,6 @@
 [package]
 name = "explorer-core"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 
@@ -14,7 +14,7 @@ dirs = "7"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 trash = "5"
-rustix = { version = "1", features = ["fs", "process", "param", "thread"] }
+rustix = { version = "1", features = ["fs", "process", "param", "pty", "termios", "thread"] }
 url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico", "tiff"] }
 base64 = "0.22"

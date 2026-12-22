@@ -28,7 +28,8 @@ Registro: 2026-12-07, rama `fix/auditoria-consolidacion` (base `976f3ea`).
 
 ## Núcleo `explorer-core`
 
-- `crates/explorer-core` tiene versión propia (`0.7.0` en esta candidata; pasó de `0.6.1` al añadir
+- `crates/explorer-core` tiene versión propia (`0.8.0` en desarrollo: añade estado, registros,
+  reinicios y terminal de servidores SSH, `netSpace` y `cloudUsage`; `0.7.0` añadió
   `ExplorerCore::for_network_login` y `explorer_core::VERSION`). Solo lo
   consume `src-tauri` mediante ruta local y no se publica en crates.io, así que su
   versión describe cambios de su API interna, no de la aplicación.

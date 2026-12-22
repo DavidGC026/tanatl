@@ -45,6 +45,16 @@ En IdeapadS81 se repitieron el smoke de Wayland sobre 100 000 entradas en tmpfs,
 
 Tras compilar el núcleo, ejecuta `python3 scripts/test-network-recovery.py` para lanzar las dos pruebas sobre loopback con rclone, sshfs, OpenSSH, fusermount3, iproute2 y util-linux. El ensayo opcional `isolated_sshfs_trust_auth_enumeration_and_roundtrip` usa un servidor SSH/SFTP desechable en loopback, dos claves de host distintas para comprobar la confianza y una clave de cliente temporal. Crea `fixture.txt` y `folder with spaces` en la raíz servida. La prueba monta por SSHFS, interrumpe un movimiento preparado hacia una carpeta temporal del montaje y reabre dos veces el diario local. Comprueba que la cola exige revisión, que conserva el origen y que el destino sigue vacío. En IdeapadS81 se ejecutó con `rclone serve sftp` en espacios de nombres privados de usuario, red y montaje. La prueba WebDAV de bisync usó otro servidor rclone de loopback.
 
+### Centro de control con un servidor SSH real
+
+`cargo test --locked server_health` levanta su propio `sshd` en loopback con llave y comprueba confianza, métricas, registros, reinicio fallido y cambio de llave. Requiere `openssh-server`. Para probar la contraseña usa una cuenta local desechable:
+
+```sh
+TANATL_SSH_PASSWORD_FIXTURE=puerto:usuario:contraseña cargo test --locked server_health -- --ignored
+```
+
+`npm run test:smoke` también recorre la página contra un servidor real si defines `FLUENT_SSH_FIXTURE_PORT` y `FLUENT_SSH_FIXTURE_FINGERPRINT`. La cuenta desechable `fluentfixture` necesita SFTP y `folder with spaces/nested.txt` en su carpeta personal, con el texto `Synthetic SFTP folder.`.
+
 ### Colisiones SSHFS en loopback
 
 La variante rclone anterior comprueba el rechazo de publicaciones sin enlaces duros. En el cliente antiguo se usa `TANATL_TEST_OLD_SSHFS=1`. Para la variante de escritura usa una VM de red privada con sólo loopback, FUSE, SSHFS 3.7.7 y un servidor OpenSSH desechable con `internal-sftp` y enlaces duros. Usa una cuenta de prueba con una carpeta personal temporal que contenga `fixture.txt` y `folder with spaces/`. Prepara una clave de cliente de prueba autorizada y una entrada known_hosts alternativa con el mismo host y puerto y otra clave de servidor. Usa exclusivamente datos desechables.

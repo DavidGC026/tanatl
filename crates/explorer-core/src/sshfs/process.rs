@@ -1,5 +1,6 @@
 //! Process groups and bounded pipes keep stalled SSH/FUSE helpers off the GUI thread.
 use std::{
+    fs::File,
     io::{Read, Write},
     os::unix::process::CommandExt,
     process::{Child, Command, ExitStatus, Stdio},
@@ -23,15 +24,26 @@ pub(super) struct Running {
 
 impl Running {
     pub fn spawn(command: &mut Command, input: Option<&str>) -> Result<Self, String> {
+        command.process_group(0);
+        let stdin = if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+        Self::launch(command, stdin, input)
+    }
+
+    /// Runs `setsid` with `terminal` as its controlling terminal. `setsid` must not
+    /// lead a group yet, or it would fork and escape `stop`.
+    pub fn spawn_on_terminal(command: &mut Command, terminal: File) -> Result<Self, String> {
+        Self::launch(command, terminal.into(), None)
+    }
+
+    fn launch(command: &mut Command, stdin: Stdio, input: Option<&str>) -> Result<Self, String> {
         command
-            .process_group(0)
             .env("LC_ALL", "C")
             .env("SSH_ASKPASS_REQUIRE", "never")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|_| "proto".to_string())?;
@@ -101,6 +113,10 @@ impl Running {
     pub fn overflowed(&self) -> bool {
         self.overflow.load(Ordering::Relaxed)
     }
+    /// Whether both pipes closed, so `bytes` is complete.
+    pub fn drained(&self) -> bool {
+        self.readers_done.load(Ordering::Acquire) == 2
+    }
     pub fn poll(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.child
             .as_mut()
@@ -131,9 +147,7 @@ impl Running {
                 Ok(Some(status)) => {
                     // Never join a pipe reader: a surviving descendant may retain its FD.
                     let drain_deadline = Instant::now() + Duration::from_millis(100);
-                    while self.readers_done.load(Ordering::Acquire) != 2
-                        && Instant::now() < drain_deadline
-                    {
+                    while !self.drained() && Instant::now() < drain_deadline {
                         thread::sleep(Duration::from_millis(2));
                     }
                     if self.overflowed() {
@@ -182,6 +196,9 @@ pub(super) fn classify(output: &[u8]) -> String {
         "auth"
     } else if output.contains("no such file") {
         "noshare"
+    } else if output.contains("connection refused") {
+        // «refused» contiene «fuse»: un puerto cerrado no es un fallo del montaje.
+        "offline"
     } else if output.contains("fuse") || output.contains("mountpoint") {
         "fuse"
     } else {
@@ -202,6 +219,11 @@ mod tests {
             "timeout"
         );
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    #[test]
+    fn closed_ports_are_not_reported_as_mount_failures() {
+        assert_eq!(classify(b"ssh: connect: Connection refused"), "offline");
+        assert_eq!(classify(b"fuse: device not found"), "fuse");
     }
     #[test]
     fn helper_output_is_bounded() {

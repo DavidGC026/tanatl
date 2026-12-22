@@ -15,7 +15,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
-for(const file of ['escape.js','delegation.js','cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','computer-view.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
+for(const file of ['escape.js','delegation.js','cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','computer-view.js','control-center.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html','file-conversion.js','visual-comparison.js'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
@@ -118,6 +118,7 @@ context.QuickPreview={
 vm.runInContext(read('frontend/network-management.js'),context);
 vm.runInContext(read('frontend/network-view.js'),context);
 vm.runInContext(read('frontend/computer-view.js'),context);
+vm.runInContext(read('frontend/control-center.js'),context);
 api.netStatus=async()=>({ok:1,mounts:[]});
 vm.runInContext(scriptOf('explorer.html').replace('const explorerReady=init();','const explorerReady=Promise.resolve();'),context);
 // The preview follows Explorer selection, without intercepting its navigation.
@@ -135,6 +136,24 @@ assert.equal(context.virtualIcon('tanatl:red'),'network');
 assert.equal(vm.runInContext('ComputerView.size(62646587392)',context),'63 GB');
 assert.equal(vm.runInContext('ComputerView.size(1500000000)',context),'1.5 GB');
 assert.equal(vm.runInContext('ComputerView.size(0)',context),'0 B');
+assert.equal(context.isVirtualPage('tanatl:panel'),true);
+assert.equal(context.virtualLabel('tanatl:panel'),'Centro de control');
+assert.equal(context.virtualIcon('tanatl:panel'),'server');
+// Diagnosis: what matters first, and a healthy or partial reply raises nothing.
+{
+  const issues=reply=>JSON.parse(vm.runInContext(`JSON.stringify(ControlCenter.serverIssues(${JSON.stringify(reply)}))`,context));
+  const healthy={ok:1,load:[.2,.3,.1],cpus:4,memory:{total:8e9,used:4e9},disks:[{mount:'/',percent:40,free:6e10},{mount:'/mnt/iso',percent:100,free:0,readOnly:true}],arrays:[{name:'md0',state:'ok'},{name:'md1',state:'checking'}],pools:[{name:'tank',health:'ONLINE'}],units:[],containers:{items:[{name:'web',state:'running',status:'Up 3 days (healthy)'},{name:'job',state:'exited',status:'Exited (0)'}]}};
+  assert.deepEqual(issues(healthy),[]);
+  assert.deepEqual(issues({ok:1,units:null,containers:null,memory:null}),[]);
+  const broken=issues({...healthy,load:[9,9,9],memory:{total:100,used:95},disks:[{mount:'/',percent:85,free:1e9},{mount:'/srv',percent:97,free:1e8}],
+    arrays:[{name:'md0',state:'degraded'}],pools:[{name:'tank',health:'DEGRADED'}],units:[{name:'nginx.service'}],containers:{items:[{name:'db',state:'running',status:'Up 1 minute (unhealthy)'}]}});
+  assert.deepEqual(broken.map(i=>i.level),['critical','critical','critical','warning','warning','warning','warning','warning']);
+  assert(broken.some(i=>i.text.includes('/srv al 97%')));
+  assert(broken.some(i=>i.text.includes('nginx.service')));
+}
+// Server replies must never reach innerHTML: only the bundled icons may.
+for(const [,value] of read('frontend/control-center.js').matchAll(/\.innerHTML=([^;]+);/g))assert.match(value,/^DvgIcons\.(?:action|asset)\(/);
+assert(!/setInterval|setTimeout/.test(read('frontend/control-center.js')),'El Centro de control no debe sondear en segundo plano');
 context.sel({},'/preview/first.txt');
 assert.equal(previewSelection[0].name,'first.txt','Click selection must update the side panel');
 assert.equal(previewFolder,'/preview');

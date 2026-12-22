@@ -15,6 +15,18 @@ Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer),
 - **Barra de estado:** total de elementos, selección y tamaño seleccionado, espacio libre del disco, Tareas, Ajustes y el cambio rápido entre Iconos, Detalles y Mosaicos. El tema se elige en **Ajustes → Apariencia**.
 - **Atajos añadidos:** **Alt+Entrar** (Propiedades), **Ctrl+Mayús+1…4** (iconos muy grandes a pequeños), **Ctrl+Mayús+6** (Detalles), **Ctrl+Mayús+7** (Mosaicos) y la tecla **Menú**.
 
+## Centro de control
+
+**Centro de control**, debajo de Inicio en el panel de navegación, reúne tus servidores SSH, tu NAS y tus nubes. Usa los equipos guardados en **Red** y las cuentas de **Nube**: no hay que configurar nada aparte ni instalar programas en los servidores.
+
+- **Servidores (SSH):** CPU, memoria, disco más lleno, tiempo activo y contenedores. **Detalles** agrega todos los discos, arreglos RAID y ZFS, los servicios de systemd con fallos y los contenedores de Docker o Podman. Desde ahí puedes leer las últimas 200 líneas de un registro o reiniciar un servicio o contenedor, siempre con confirmación.
+- **Terminal** abre una sesión SSH en el panel inferior con el mismo acceso guardado. Si el equipo usa contraseña, la escribes en la terminal.
+- **NAS y carpetas de red:** si el NAS responde y el espacio de las carpetas conectadas, incluidas las que monta el sistema por NFS o WebDAV.
+- **Google Drive y Nextcloud:** espacio usado, papelera, última sincronización y errores de cada carpeta vinculada. Si el servicio no informa su cuota, lo indica.
+- **Asuntos por revisar:** discos desde 85 %, memoria desde 90 %, carga alta, arreglos degradados, servicios o contenedores con problemas, nubes desde 90 % y equipos sin conexión.
+
+Tanatl comprueba los equipos al abrir la página (si pasó más de un minuto) o con **Comprobar ahora**; no consulta en segundo plano. Los equipos con montaje **Manual** sólo se contactan cuando lo pides. Leer algunos registros o reiniciar servicios exige que tu usuario tenga permiso en el servidor: Tanatl usa `sudo -n` y nunca guarda ni pide la contraseña de sudo.
+
 ## Centro de tareas y herramientas
 
 Abre **Tareas** en la barra de estado para ver las copias, movimientos, búsquedas, cálculos SHA-256, análisis de carpetas e índices de todas las ventanas. Las búsquedas muestran entradas revisadas y coincidencias. Las huellas muestran los bytes leídos y el resultado. Puedes cancelar desde otra ventana. En las transferencias también puedes pausar, resolver conflictos y reanudar pendientes. **Ver tareas** permite consultar el centro desde un análisis abierto. Con **Continuar en segundo plano** puedes cerrar el diálogo de SHA-256 o de creación de índice y seguir navegando.

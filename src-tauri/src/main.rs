@@ -464,6 +464,28 @@ async fn backend_call(
             .await
             .unwrap_or_else(|error| json!({"ok":0,"error":error})));
     }
+    if method == "serverTerminal" {
+        let core = runtime.core.clone();
+        let home = core.home_dir.clone();
+        let (id, name) = (args[0].clone(), args[1].clone());
+        let session =
+            tauri::async_runtime::spawn_blocking(move || core.call("serverTerminal", args))
+                .await
+                .map_err(|e| e.to_string())?
+                .unwrap_or_else(|error| json!({"ok":0,"error":error}));
+        if session["ok"] != 1 {
+            return Ok(session);
+        }
+        // The arguments come from the saved profile, never from the interface.
+        let server = terminal::Server {
+            id: id.as_str().unwrap_or_default().into(),
+            name: name.as_str().unwrap_or("Servidor").into(),
+            argv: serde_json::from_value(session["argv"].clone()).map_err(|e| e.to_string())?,
+        };
+        return Ok(terminal::open_server(&window, home, server)
+            .await
+            .unwrap_or_else(|error| json!({"ok":0,"error":error})));
+    }
     if method == "videoPrepare" {
         let path = args[0].as_str().unwrap_or_default().to_owned();
         let label = window.label().to_owned();
@@ -906,6 +928,8 @@ mod policy_tests {
             "openTerminal",
             "analyzeFiles",
             "netServers",
+            "serverRestart",
+            "serverTerminal",
             "automationRun",
         ] {
             assert!(!calls_allowed("photos-1", method, &json!([])));

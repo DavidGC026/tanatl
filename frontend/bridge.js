@@ -93,6 +93,7 @@
   // Other Explorer windows reload these after a successful write instead of overwriting it later.
   methods.push('netRecentRemove','netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
   methods.push('cloudSetEnabled','cloudAccounts','cloudSetupBegin','cloudSetupCancel','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
+  methods.push('serverHealth','serverLog','serverRestart','serverTerminal','netSpace','cloudUsage');
   methods.push('cloudPreview','cloudHistory','cloudBackups','cloudBackupFiles','cloudBackupDelete','cloudBackupPolicy');
   const sharedConfig = {
     setToolEnabled: () => 'tool-registry',

@@ -18,6 +18,8 @@ thread_local! {
 
 struct Session {
     id: u64,
+    /// Saved server of an SSH session; local shells have none.
+    server: Option<String>,
     directory: PathBuf,
     pid: Rc<Cell<Option<libc::pid_t>>>,
     terminal: gtk::Widget,
@@ -142,22 +144,72 @@ impl Panel {
     }
 
     fn open(self: &Rc<Self>, directory: &Path) -> Result<(), String> {
-        if let Some(session) = self
-            .sessions
-            .borrow()
-            .iter()
-            .find(|session| session.current_directory() == directory)
+        if let Some(session) =
+            self.sessions.borrow().iter().find(|session| {
+                session.server.is_none() && session.current_directory() == directory
+            })
         {
             self.select(session);
             return Ok(());
         }
-
-        let working_directory = CString::new(directory.as_os_str().as_bytes())
-            .map_err(|_| "La ruta de la terminal contiene un carácter inválido.")?;
         let shell = std::env::var_os("SHELL")
             .filter(|shell| Path::new(shell).is_absolute())
             .and_then(|shell| CString::new(shell.as_bytes()).ok())
             .unwrap_or_else(|| c"/bin/sh".to_owned());
+        let name = directory
+            .file_name()
+            .unwrap_or(directory.as_os_str())
+            .to_string_lossy();
+        self.start(
+            directory,
+            &[shell],
+            &name,
+            &directory.to_string_lossy(),
+            None,
+        )
+    }
+
+    fn open_server(self: &Rc<Self>, home: &Path, server: &Server) -> Result<(), String> {
+        if let Some(session) = self
+            .sessions
+            .borrow()
+            .iter()
+            .find(|session| session.server.as_deref() == Some(&server.id))
+        {
+            self.select(session);
+            return Ok(());
+        }
+        // The arguments stay separate from this fixed script. Without the pause, the
+        // tab would close before the user could read why ssh failed.
+        const SESSION: &std::ffi::CStr = c"\"$@\"; r=$?; if [ $r -eq 255 ]; then printf '\\n%s' 'La conexión SSH terminó. Pulsa Entrar para cerrar.'; read -r _; fi";
+        let mut argv = vec![
+            c"/bin/sh".to_owned(),
+            c"-c".to_owned(),
+            SESSION.to_owned(),
+            c"tanatl-ssh".to_owned(),
+        ];
+        for arg in &server.argv {
+            argv.push(CString::new(arg.as_str()).map_err(|_| "La conexión SSH no es válida.")?);
+        }
+        self.start(
+            home,
+            &argv,
+            &server.name,
+            &format!("SSH · {}", server.name),
+            Some(server.id.clone()),
+        )
+    }
+
+    fn start(
+        self: &Rc<Self>,
+        directory: &Path,
+        argv: &[CString],
+        name: &str,
+        tooltip: &str,
+        server: Option<String>,
+    ) -> Result<(), String> {
+        let working_directory = CString::new(directory.as_os_str().as_bytes())
+            .map_err(|_| "La ruta de la terminal contiene un carácter inválido.")?;
 
         let terminal = vte::create();
         let page = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -167,12 +219,8 @@ impl Panel {
         page.add(&terminal);
 
         let tab = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        let name = directory
-            .file_name()
-            .unwrap_or(directory.as_os_str())
-            .to_string_lossy();
-        let title = gtk::Label::new(Some(&name));
-        title.set_tooltip_text(Some(&directory.to_string_lossy()));
+        let title = gtk::Label::new(Some(name));
+        title.set_tooltip_text(Some(tooltip));
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(23);
         let close = gtk::Button::from_icon_name(Some("window-close-symbolic"), gtk::IconSize::Menu);
@@ -230,6 +278,7 @@ impl Panel {
         let cancel = gio::Cancellable::new();
         let session = Session {
             id,
+            server,
             directory: directory.to_owned(),
             pid: pid.clone(),
             terminal: terminal.clone(),
@@ -244,7 +293,7 @@ impl Panel {
         vte::spawn(
             &terminal,
             &working_directory,
-            &shell,
+            argv,
             &cancel,
             move |result| match result {
                 Ok(child) => pid.set(Some(child)),
@@ -261,49 +310,69 @@ impl Panel {
     }
 }
 
+/// An SSH session prepared by the core for a saved server.
+pub(crate) struct Server {
+    pub id: String,
+    pub name: String,
+    pub argv: Vec<String>,
+}
+
 pub(crate) async fn open(
     window: &WebviewWindow,
     path: String,
     toggle: bool,
 ) -> Result<Value, String> {
+    with_panel(window, move |host| {
+        let existing = PANELS.with(|panels| panels.borrow().get(host.label()).cloned());
+        if let Some(panel) = existing.filter(|panel| toggle && panel.root.is_visible()) {
+            panel.hide();
+            return Ok(());
+        }
+        let path = Path::new(&path);
+        if !path.is_absolute() {
+            return Err("Abre una carpeta para iniciar la terminal.".to_owned());
+        }
+        panel(host)?.open(path)
+    })
+    .await
+}
+
+pub(crate) async fn open_server(
+    window: &WebviewWindow,
+    home: PathBuf,
+    server: Server,
+) -> Result<Value, String> {
+    with_panel(window, move |host| panel(host)?.open_server(&home, &server)).await
+}
+
+/// The panel of this window, created on first use. Only for the GTK thread.
+fn panel(host: &WebviewWindow) -> Result<Rc<Panel>, String> {
+    if let Some(panel) = PANELS.with(|panels| panels.borrow().get(host.label()).cloned()) {
+        return Ok(panel);
+    }
+    let panel = Panel::new(host).map_err(|e| e.to_string())?;
+    PANELS.with(|panels| {
+        panels
+            .borrow_mut()
+            .insert(host.label().to_owned(), panel.clone())
+    });
+    Ok(panel)
+}
+
+async fn with_panel(
+    window: &WebviewWindow,
+    action: impl FnOnce(&WebviewWindow) -> Result<(), String> + Send + 'static,
+) -> Result<Value, String> {
     if window.label() != "main" && !window.label().starts_with(crate::windows::SECONDARY_PREFIX) {
         return Err("La terminal se abre en las ventanas del explorador.".into());
     }
-    let (send, receive) = tauri::async_runtime::channel(1);
+    let (send, mut receive) = tauri::async_runtime::channel(1);
     let host = window.clone();
     window
         .run_on_main_thread(move || {
-            let result = (|| {
-                let existing = PANELS.with(|panels| panels.borrow().get(host.label()).cloned());
-                if let Some(panel) = existing
-                    .as_ref()
-                    .filter(|panel| toggle && panel.root.is_visible())
-                {
-                    panel.hide();
-                    return Ok(json!({"ok":1}));
-                }
-                let path = Path::new(&path);
-                if !path.is_absolute() {
-                    return Err("Abre una carpeta para iniciar la terminal.".to_owned());
-                }
-                let panel = if let Some(panel) = existing {
-                    panel
-                } else {
-                    let panel = Panel::new(&host).map_err(|e| e.to_string())?;
-                    PANELS.with(|panels| {
-                        panels
-                            .borrow_mut()
-                            .insert(host.label().to_owned(), panel.clone())
-                    });
-                    panel
-                };
-                panel.open(path)?;
-                Ok(json!({"ok":1}))
-            })();
-            let _ = send.try_send(result);
+            let _ = send.try_send(action(&host).map(|()| json!({"ok":1})));
         })
         .map_err(|e| e.to_string())?;
-    let mut receive = receive;
     receive
         .recv()
         .await
@@ -384,7 +453,7 @@ mod vte {
     pub(super) fn spawn(
         widget: &gtk::Widget,
         directory: &CStr,
-        shell: &CStr,
+        argv: &[CString],
         cancel: &gio::Cancellable,
         done: impl FnOnce(Result<libc::pid_t, String>) + 'static,
     ) {
@@ -404,7 +473,11 @@ mod vte {
             }
         }
 
-        let mut argv = [shell.as_ptr().cast_mut(), std::ptr::null_mut()];
+        let mut argv: Vec<_> = argv
+            .iter()
+            .map(|arg| arg.as_ptr().cast_mut())
+            .chain([std::ptr::null_mut()])
+            .collect();
         let data = Box::into_raw(Box::new(Box::new(done) as Done));
         // The async API copies argv and the working directory before returning.
         unsafe {
