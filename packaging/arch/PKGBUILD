@@ -7,12 +7,11 @@ arch=('x86_64')
 url='https://github.com/DavidGC026/tanatl'
 license=('MIT')
 options=('!strip' '!debug')
-depends=('bubblewrap' 'glibc' 'gcc-libs' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'webkit2gtk-4.1' 'vte3' 'sqlite' 'libarchive' 'tmux')
+depends=('bubblewrap' 'glibc' 'gcc-libs' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'webkit2gtk-4.1' 'vte3' 'sqlite' 'libarchive' 'tmux' 'wayvnc')
 makedepends=('python>=3.11' 'binutils' 'rust' 'nodejs>=22' 'npm' 'pkgconf')
 optdepends=('gst-libav: decodificación H.264' 'gst-plugins-good: contenedor MP4'
             'gvfs-smb: SMB' 'smbclient: recursos compartidos' 'gvfs-nfs: NFS'
             'gvfs: SFTP y WebDAV' 'sshfs: solo lectura antes de 3.7.7' 'openssh: cliente SSH y conexión de celulares'
-            'wayvnc: ver el escritorio desde el celular'
             'fuse3: montajes de usuario' 'libsecret: llavero' 'ffmpeg: multimedia'
             'poppler: vista previa de PDF' 'ark: creación de comprimidos'
             'rclone: nube' 'wl-clipboard: portapapeles de Wayland')

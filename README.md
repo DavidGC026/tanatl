@@ -187,7 +187,7 @@ npm start
 
 `wl-clipboard` permite interoperar con el portapapeles de archivos en Wayland. Sin él, copiar/pegar dentro de la app sigue disponible. `xdg-utils`, `gio` y un terminal instalado atienden la apertura externa.
 
-La terminal persistente usa `tmux`. Los paquetes de Tanatl lo instalan. **Conectar celular** necesita además el servidor de OpenSSH (`openssh` en Arch, `openssh-server` en Debian) y, para el escritorio, `wayvnc`.
+La terminal persistente usa `tmux` y **Compartir el escritorio** usa `wayvnc`. Los paquetes de Tanatl instalan los dos; en Debian, `wayvnc` llega como recomendado. **Conectar celular** necesita además el servidor de OpenSSH (`openssh` en Arch, `openssh-server` en Debian).
 
 Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para SMB; `avahi` para descubrimiento mDNS; `ffmpeg` para vídeo; `imagemagick` con libheif para AVIF/HEIF. En Debian: `gvfs-backends`, `gvfs-fuse`, `smbclient` y `avahi-utils`; para HEIF se requiere un ejecutable **`magick` de ImageMagick 7**. Sin alguna herramienta, la operación correspondiente informa el requisito. El descubrimiento sólo encuentra servidores que se anuncian; siempre se puede escribir un nombre o IP.
 

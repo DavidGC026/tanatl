@@ -5,7 +5,7 @@
 - **Terminal persistente:** la terminal local y las de SSH corren dentro de `tmux` cuando está instalado. Vuelven al reabrir Tanatl y se comparten con el celular.
 - **Conectar celular:** código QR de un solo uso, confirmación con un número en los dos equipos, llave propia por celular y lista para quitar accesos.
 - **Compartir el escritorio:** servicio de usuario `tanatl-escritorio.service` con `wayvnc` en un socket privado. `tanatl --desktop-link` lo une a la conexión SSH.
-- Dependencia nueva: `qrcodegen`. El paquete requiere `tmux`; `wayvnc` es opcional.
+- Dependencia nueva: `qrcodegen`. El paquete de Arch requiere `tmux` y `wayvnc`; el de Debian requiere `tmux` y recomienda `wayvnc`.
 
 ## Integración, candidata 0.12.0-rc.3 (2026-12-15)
 
