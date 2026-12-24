@@ -1032,7 +1032,9 @@
     check('Connect phone explains what this computer has',document.querySelector('.pl-dialog h2').textContent==='Conectar celular'&&!document.querySelector('.pl-code'));
     [...document.querySelectorAll('.pl-dialog button')].find(b=>b.textContent==='Cerrar').click();
     await waitFor(()=>!document.querySelector('.pl-dialog'),'phone link closes');
-    check('Closing Connect phone leaves no code or temporary key',(await api.stat(root+'/.ssh/authorized_keys')).ok===0);
+    // Where sshd answers, the window made a temporary key. Taking it back leaves the file empty.
+    await waitFor(async()=>{const left=await api.stat(root+'/.ssh/authorized_keys');return left.ok===0||left.stats.size===0;},'the temporary key goes away');
+    check('Closing Connect phone leaves no code or temporary key',!document.querySelector('.pl-code'));
     await goBack();await waitFor(()=>ct().path===root,'leave control center');
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');

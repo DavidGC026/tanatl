@@ -309,6 +309,10 @@ def main():
                 data.update(ok=False, error='The extracted ZIP member differs from the selected original')
             else:
                 data['results'].append('ZIP extraction preserves the selected original bytes')
+        # A key that arrives after its window closed would only show up here.
+        keys = files / '.ssh/authorized_keys'
+        if data.get('ok') and keys.exists() and keys.read_bytes():
+            data.update(ok=False, error='Connect phone left a key in authorized_keys')
         if data.get('ok') and shutil.which('tmux'):
             expected = [f'tanatl-2|0|{files / "nested"}', f'tanatl|0|{files / "nested/Terminal con espacios"}']
             if kept != sorted(expected):
