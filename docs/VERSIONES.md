@@ -10,11 +10,11 @@ Registro: 2026-12-07, rama `fix/auditoria-consolidacion` (base `976f3ea`).
 - Una versión publicada identifica un único estado del código. Un cambio de código
   posterior a una etiqueta exige una versión nueva; no se reutiliza un número ya
   distribuido.
-- Las candidatas usan SemVer con sufijo: `0.12.0-rc.1`, `0.12.0-rc.2`… La versión final
+- Las candidatas usan SemVer con sufijo: `0.13.0-rc.1`, `0.13.0-rc.2`… La versión final
   elimina el sufijo cuando la candidata se acepta sin cambios de código.
-- Pacman no admite `-` en `pkgver`: el PKGBUILD de DVG OS traduce `0.12.0-rc.3`
-  como `pkgver=0.12.0rc.3`, como ya hizo con `0.12.0rc.2` (pacman ordena
-  `0.12.0rc.3` antes de `0.12.0`).
+- Pacman no admite `-` en `pkgver`: el PKGBUILD de DVG OS traduce `0.13.0-rc.1`
+  como `pkgver=0.13.0rc.1`, como ya hizo con `0.12.0rc.3` (pacman ordena
+  `0.13.0rc.1` antes de `0.13.0`).
 - Las etiquetas existentes no se mueven ni se reescriben.
 
 ## Identificación del binario
@@ -28,7 +28,8 @@ Registro: 2026-12-07, rama `fix/auditoria-consolidacion` (base `976f3ea`).
 
 ## Núcleo `explorer-core`
 
-- `crates/explorer-core` tiene versión propia (`0.8.0` en desarrollo: añade estado, registros,
+- `crates/explorer-core` tiene versión propia (`0.9.0` en desarrollo: añade `phone_link`, `desktop_link` y
+  `tmux`, y las terminales SSH entran a `tmux` cuando el servidor lo tiene; `0.8.0` añadió estado, registros,
   reinicios y terminal de servidores SSH, `netSpace` y `cloudUsage`; `0.7.0` añadió
   `ExplorerCore::for_network_login` y `explorer_core::VERSION`). Solo lo
   consume `src-tauri` mediante ruta local y no se publica en crates.io, así que su

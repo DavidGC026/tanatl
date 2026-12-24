@@ -157,7 +157,7 @@ const ControlCenter=(()=>{
 
   // ── Acciones ──
   async function terminal(s){
-    const r=await api.serverTerminal(s.id,s.name,{expectedEpoch:s.expectedEpoch});
+    const r=await api.serverTerminal(s.id,s.name,{expectedEpoch:s.expectedEpoch,persistent:settings.persistentTerminal!==false});
     if(r?.code==='hostkey')return connect(s,()=>terminal(s));
     checked(r);
   }
@@ -328,7 +328,8 @@ const ControlCenter=(()=>{
     const focused=pane.el.contains?.(document.activeElement)?document.activeElement.dataset.key:null;
     const wrap=node('div','nr-page cc-page'),top=node('header','nr-heading');
     const reload=button(running?'Comprobando…':'Comprobar ahora','refresh',refresh,'nr-primary');waiting(reload,!!running);
-    top.append(node('h1','',label()),reload);
+    const phone=button('Conectar celular','phone',()=>PhoneLink.open());phone.prepend(icon('phone'));phone.classList.add('cc-phone');
+    const tools=node('div','cc-actions');tools.append(phone,reload);top.append(node('h1','',label()),tools);
     wrap.append(top,...overview());
     const addServer=type=>()=>showServerDialog(null,added,null,{type});
     section(wrap,'Servidores',button('＋ Servidor','add/ssh',addServer('sshfs')),sshServers().map(serverCard),

@@ -1,6 +1,6 @@
 [package]
 name = "tanatl"
-version = "0.12.0-rc.3"
+version = "0.13.0-rc.1"
 edition = "2021"
 description = "Tanatl, the DVG OS file manager"
 license = "MIT"
@@ -37,3 +37,4 @@ codegen-units = 1
 
 [dev-dependencies]
 explorer-core = { path = "../crates/explorer-core", features = ["test-resources"] }
+tempfile = "3"

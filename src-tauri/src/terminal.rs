@@ -1,11 +1,12 @@
 //! Native VTE sessions in the GTK container of each Explorer window.
+use explorer_core::tmux;
 use gtk::glib::translate::{from_glib_none, ToGlibPtr};
 use gtk::{ffi, gdk, gio, glib, prelude::*};
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
-    ffi::{CStr, CString},
+    collections::{HashMap, HashSet},
+    ffi::{CStr, CString, OsString},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     rc::Rc,
@@ -20,6 +21,8 @@ struct Session {
     id: u64,
     /// Saved server of an SSH session; local shells have none.
     server: Option<String>,
+    /// Name of the tmux session it shows. It continues when this tab disappears.
+    kept: Option<String>,
     directory: PathBuf,
     pid: Rc<Cell<Option<libc::pid_t>>>,
     terminal: gtk::Widget,
@@ -48,6 +51,8 @@ struct Panel {
     tabs: gtk::Notebook,
     sessions: RefCell<Vec<Session>>,
     next_id: Cell<u64>,
+    /// The sessions left running by an earlier window come back once.
+    restored: Cell<bool>,
 }
 
 impl Panel {
@@ -89,6 +94,7 @@ impl Panel {
             tabs,
             sessions: RefCell::default(),
             next_id: Cell::new(0),
+            restored: Cell::new(false),
         });
         let weak = Rc::downgrade(&panel);
         close.connect_clicked(move |_| {
@@ -144,11 +150,11 @@ impl Panel {
     }
 
     fn open(self: &Rc<Self>, directory: &Path) -> Result<(), String> {
-        if let Some(session) =
-            self.sessions.borrow().iter().find(|session| {
-                session.server.is_none() && session.current_directory() == directory
-            })
-        {
+        if let Some(session) = self.sessions.borrow().iter().find(|session| {
+            session.server.is_none()
+                && session.kept.is_none()
+                && session.current_directory() == directory
+        }) {
             self.select(session);
             return Ok(());
         }
@@ -156,17 +162,69 @@ impl Panel {
             .filter(|shell| Path::new(shell).is_absolute())
             .and_then(|shell| CString::new(shell.as_bytes()).ok())
             .unwrap_or_else(|| c"/bin/sh".to_owned());
-        let name = directory
-            .file_name()
-            .unwrap_or(directory.as_os_str())
-            .to_string_lossy();
+        self.start(directory, &[shell], &Tab::folder(directory))
+    }
+
+    /// Shows the session `name`, which already runs in tmux.
+    fn open_kept(self: &Rc<Self>, name: &str, directory: &Path) -> Result<(), String> {
+        if let Some(session) = self
+            .sessions
+            .borrow()
+            .iter()
+            .find(|session| session.kept.as_deref() == Some(name))
+        {
+            self.select(session);
+            return Ok(());
+        }
+        let argv: Vec<_> = tmux::attach(name)
+            .into_iter()
+            .map(|arg| CString::new(OsString::into_encoded_bytes(arg)))
+            .collect::<Result<_, _>>()
+            .map_err(|_| "La terminal no es válida.")?;
+        // The folder can be gone while its shell continues.
+        let start = if directory.is_dir() {
+            directory
+        } else {
+            Path::new("/")
+        };
         self.start(
-            directory,
-            &[shell],
-            &name,
-            &directory.to_string_lossy(),
-            None,
+            start,
+            &argv,
+            &Tab {
+                kept: Some(name.into()),
+                ..Tab::folder(directory)
+            },
         )
+    }
+
+    /// Ends a session on request. The interface asks first if something is running in it.
+    fn end(&self, id: u64) {
+        let kept = self
+            .sessions
+            .borrow()
+            .iter()
+            .find(|session| session.id == id)
+            .and_then(|session| session.kept.clone());
+        let Some(name) = kept else {
+            return self.remove(id);
+        };
+        let window = self.window.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let live = tmux::sessions().unwrap_or_default();
+            let running = live
+                .iter()
+                .find(|session| session.name == name)
+                .and_then(tmux::Live::running);
+            let state = match running {
+                Some(program) => json!({"ending":{"name":name,"program":program}}),
+                // The tab goes away by itself when its session ends.
+                None => match tmux::end(&name) {
+                    Ok(()) => return,
+                    Err(error) => json!({"error":error}),
+                },
+            };
+            let _ = window.emit_to(window.label(), "fx:terminal-state", state);
+        });
     }
 
     fn open_server(self: &Rc<Self>, home: &Path, server: &Server) -> Result<(), String> {
@@ -181,22 +239,38 @@ impl Panel {
         }
         // The arguments stay separate from this fixed script. Without the pause, the
         // tab would close before the user could read why ssh failed.
-        const SESSION: &std::ffi::CStr = c"\"$@\"; r=$?; if [ $r -eq 255 ]; then printf '\\n%s' 'La conexión SSH terminó. Pulsa Entrar para cerrar.'; read -r _; fi";
         let mut argv = vec![
             c"/bin/sh".to_owned(),
             c"-c".to_owned(),
-            SESSION.to_owned(),
+            if server.persistent {
+                RETURNING
+            } else {
+                c"\"$@\"; r=$?; if [ $r -eq 255 ]; then printf '\\n%s' 'La conexión SSH terminó. Pulsa Entrar para cerrar.'; read -r _; fi"
+            }
+            .to_owned(),
             c"tanatl-ssh".to_owned(),
         ];
+        if server.persistent {
+            argv.push(if server.keyed { c"auto" } else { c"ask" }.to_owned());
+        }
         for arg in &server.argv {
             argv.push(CString::new(arg.as_str()).map_err(|_| "La conexión SSH no es válida.")?);
         }
         self.start(
             home,
             &argv,
-            &server.name,
-            &format!("SSH · {}", server.name),
-            Some(server.id.clone()),
+            &Tab {
+                name: server.name.clone(),
+                tooltip: format!("SSH · {}", server.name),
+                server: Some(server.id.clone()),
+                kept: None,
+                setup: false,
+                close: if server.persistent {
+                    "Cerrar pestaña. El trabajo sigue en el servidor"
+                } else {
+                    "Cerrar sesión de terminal"
+                },
+            },
         )
     }
 
@@ -204,9 +278,7 @@ impl Panel {
         self: &Rc<Self>,
         directory: &Path,
         argv: &[CString],
-        name: &str,
-        tooltip: &str,
-        server: Option<String>,
+        info: &Tab,
     ) -> Result<(), String> {
         let working_directory = CString::new(directory.as_os_str().as_bytes())
             .map_err(|_| "La ruta de la terminal contiene un carácter inválido.")?;
@@ -219,13 +291,15 @@ impl Panel {
         page.add(&terminal);
 
         let tab = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        let title = gtk::Label::new(Some(name));
-        title.set_tooltip_text(Some(tooltip));
+        let title = gtk::Label::new(Some(&info.name));
+        title.set_tooltip_text(Some(&info.tooltip));
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(23);
+        // Without a minimum, an ellipsized label shows only the dots.
+        title.set_width_chars(info.name.chars().count().min(23) as i32);
         let close = gtk::Button::from_icon_name(Some("window-close-symbolic"), gtk::IconSize::Menu);
         close.set_relief(gtk::ReliefStyle::None);
-        close.set_tooltip_text(Some("Cerrar sesión de terminal"));
+        close.set_tooltip_text(Some(info.close));
         tab.pack_start(&title, true, true, 0);
         tab.pack_end(&close, false, false, 0);
         tab.show_all();
@@ -237,15 +311,23 @@ impl Panel {
         let weak = Rc::downgrade(self);
         close.connect_clicked(move |_| {
             if let Some(panel) = weak.upgrade() {
-                panel.remove(id);
+                panel.end(id);
             }
         });
         let weak = Rc::downgrade(self);
+        let setup = info.setup;
         terminal.connect_local("child-exited", false, move |_| {
             let weak = weak.clone();
             glib::idle_add_local_once(move || {
                 if let Some(panel) = weak.upgrade() {
                     panel.remove(id);
+                    if setup {
+                        let state = json!({"setup":true});
+                        let _ =
+                            panel
+                                .window
+                                .emit_to(panel.window.label(), "fx:terminal-state", state);
+                    }
                 }
             });
             None
@@ -278,7 +360,8 @@ impl Panel {
         let cancel = gio::Cancellable::new();
         let session = Session {
             id,
-            server,
+            server: info.server.clone(),
+            kept: info.kept.clone(),
             directory: directory.to_owned(),
             pid: pid.clone(),
             terminal: terminal.clone(),
@@ -310,31 +393,194 @@ impl Panel {
     }
 }
 
+/// Runs ssh again after a cut, because the work continues in tmux on the server. Alone
+/// only with a saved key and once a connection lasted: a password needs the user, and a
+/// server that never answered needs a look at the message.
+const RETURNING: &CStr = c"mode=$1; shift; held=; wait=1
+while :; do
+  start=$(date +%s); \"$@\"; r=$?
+  [ \"$r\" -eq 255 ] || exit \"$r\"
+  if [ $(($(date +%s) - start)) -ge 12 ]; then held=1; wait=1; fi
+  printf '\\033[?1049l\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?2004l\\033[?25h\\033[0m\\n'
+  if [ \"$mode$held\" = auto1 ]; then
+    echo 'Se perdió la conexión. Tu trabajo sigue en el servidor. Tanatl está intentando volver…'
+    sleep \"$wait\"; wait=$((wait * 2)); [ \"$wait\" -le 15 ] || wait=15
+  else
+    printf %s 'La conexión SSH terminó. Pulsa Entrar para volver a conectar o cierra la pestaña.'
+    read -r _ || exit 1
+  fi
+done";
+
+struct Tab {
+    name: String,
+    tooltip: String,
+    server: Option<String>,
+    kept: Option<String>,
+    /// Tells the interface when it ends.
+    setup: bool,
+    close: &'static str,
+}
+impl Tab {
+    fn folder(directory: &Path) -> Self {
+        Self {
+            name: directory
+                .file_name()
+                .unwrap_or(directory.as_os_str())
+                .to_string_lossy()
+                .into(),
+            tooltip: directory.to_string_lossy().into(),
+            server: None,
+            kept: None,
+            setup: false,
+            close: "Cerrar sesión de terminal",
+        }
+    }
+}
+
 /// An SSH session prepared by the core for a saved server.
 pub(crate) struct Server {
     pub id: String,
     pub name: String,
     pub argv: Vec<String>,
+    pub persistent: bool,
+    pub keyed: bool,
+}
+
+/// What the windows show, read before asking tmux outside the GTK thread.
+#[derive(Default)]
+struct Shown {
+    hidden: bool,
+    here: HashSet<String>,
+    elsewhere: HashSet<String>,
+    restored: bool,
 }
 
 pub(crate) async fn open(
     window: &WebviewWindow,
     path: String,
     toggle: bool,
+    persistent: bool,
 ) -> Result<Value, String> {
-    with_panel(window, move |host| {
-        let existing = PANELS.with(|panels| panels.borrow().get(host.label()).cloned());
-        if let Some(panel) = existing.filter(|panel| toggle && panel.root.is_visible()) {
-            panel.hide();
-            return Ok(());
-        }
-        let path = Path::new(&path);
-        if !path.is_absolute() {
-            return Err("Abre una carpeta para iniciar la terminal.".to_owned());
-        }
-        panel(host)?.open(path)
+    // Pressing F4 twice must not start two sessions.
+    static OPENING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _guard = OPENING.lock().await;
+    let shown = with_panel(window, move |host| {
+        let mut shown = Shown::default();
+        PANELS.with(|panels| {
+            for (label, panel) in panels.borrow().iter() {
+                let own = label == host.label();
+                if own {
+                    shown.restored = panel.restored.get();
+                    if toggle && panel.root.is_visible() {
+                        panel.hide();
+                        shown.hidden = true;
+                    }
+                }
+                let names = panel.sessions.borrow();
+                let names = names.iter().filter_map(|session| session.kept.clone());
+                if own {
+                    shown.here.extend(names);
+                } else {
+                    shown.elsewhere.extend(names);
+                }
+            }
+        });
+        Ok(shown)
     })
-    .await
+    .await?;
+    if shown.hidden {
+        return Ok(json!({"ok":1}));
+    }
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("Abre una carpeta para iniciar la terminal.".into());
+    }
+    let kept = if persistent {
+        let path = path.clone();
+        tauri::async_runtime::spawn_blocking(move || keep(&path, &shown))
+            .await
+            .map_err(|error| error.to_string())??
+    } else {
+        None
+    };
+    with_panel(window, move |host| {
+        let panel = panel(host)?;
+        let Some(sessions) = kept else {
+            return panel.open(&path);
+        };
+        panel.restored.set(true);
+        // The last one stays in front.
+        for (name, directory) in &sessions {
+            panel.open_kept(name, directory)?;
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(json!({"ok":1}))
+}
+
+/// The sessions to show, with the one of `path` at the end. Nothing without tmux.
+fn keep(path: &Path, shown: &Shown) -> Result<Option<Vec<(String, PathBuf)>>, String> {
+    let Some(live) = tmux::sessions() else {
+        return Ok(None);
+    };
+    let wanted = live
+        .iter()
+        .find(|session| session.directory == path && !shown.elsewhere.contains(&session.name))
+        .map(|session| session.name.clone());
+    let mut open: Vec<_> = live
+        .iter()
+        .filter(|session| {
+            !shown.restored
+                && wanted.as_ref() != Some(&session.name)
+                && !shown.here.contains(&session.name)
+                && !shown.elsewhere.contains(&session.name)
+        })
+        .map(|session| (session.name.clone(), session.directory.clone()))
+        .collect();
+    let name = match wanted {
+        Some(name) => name,
+        None => {
+            let name = tmux::free_name(&live);
+            tmux::create(&name, path, live.is_empty())?;
+            name
+        }
+    };
+    open.push((name, path.to_owned()));
+    Ok(Some(open))
+}
+
+/// Runs in sight the command that prepares this computer. The user types the password
+/// of the system there, so Tanatl never receives it.
+pub(crate) async fn prepare(window: &WebviewWindow, command: String) -> Result<Value, String> {
+    const RUN: &CStr = c"printf '\\n%s\\n\\n' \"$1\"
+/bin/sh -c \"$1\" && exit
+printf '\\n%s' 'No se completó. Lee el mensaje de arriba. Si no se encontró un paquete, actualiza el sistema e inténtalo de nuevo. Pulsa Entrar para cerrar.'
+read -r _";
+    let command = CString::new(command).map_err(|_| "La orden no es válida.")?;
+    with_panel(window, move |host| {
+        let argv = [
+            c"/bin/sh".to_owned(),
+            c"-c".to_owned(),
+            RUN.to_owned(),
+            c"tanatl-preparar".to_owned(),
+            command,
+        ];
+        let mut tab = Tab::folder(&glib::home_dir());
+        tab.name = "Preparar esta PC".into();
+        tab.setup = true;
+        panel(host)?.start(&glib::home_dir(), &argv, &tab)
+    })
+    .await?;
+    Ok(json!({"ok":1}))
+}
+
+/// Ends a persistent session after the interface asked.
+pub(crate) async fn end(name: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || tmux::end(&name))
+        .await
+        .map_err(|error| error.to_string())??;
+    Ok(json!({"ok":1}))
 }
 
 pub(crate) async fn open_server(
@@ -342,7 +588,8 @@ pub(crate) async fn open_server(
     home: PathBuf,
     server: Server,
 ) -> Result<Value, String> {
-    with_panel(window, move |host| panel(host)?.open_server(&home, &server)).await
+    with_panel(window, move |host| panel(host)?.open_server(&home, &server)).await?;
+    Ok(json!({"ok":1}))
 }
 
 /// The panel of this window, created on first use. Only for the GTK thread.
@@ -359,10 +606,10 @@ fn panel(host: &WebviewWindow) -> Result<Rc<Panel>, String> {
     Ok(panel)
 }
 
-async fn with_panel(
+async fn with_panel<T: Send + 'static>(
     window: &WebviewWindow,
-    action: impl FnOnce(&WebviewWindow) -> Result<(), String> + Send + 'static,
-) -> Result<Value, String> {
+    action: impl FnOnce(&WebviewWindow) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     if window.label() != "main" && !window.label().starts_with(crate::windows::SECONDARY_PREFIX) {
         return Err("La terminal se abre en las ventanas del explorador.".into());
     }
@@ -370,7 +617,7 @@ async fn with_panel(
     let host = window.clone();
     window
         .run_on_main_thread(move || {
-            let _ = send.try_send(action(&host).map(|()| json!({"ok":1})));
+            let _ = send.try_send(action(&host));
         })
         .map_err(|e| e.to_string())?;
     receive
@@ -496,6 +743,74 @@ mod vte {
                 complete,
                 data.cast(),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+
+    /// Runs the script of a persistent SSH tab with a server that cuts `cuts` times and a
+    /// clock that advances `seconds` in each connection.
+    fn returning(mode: &str, cuts: u32, seconds: u32, typed: &str) -> (Option<i32>, u32, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let program = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let next = |file: &str, step: u32| {
+            format!("n=$(cat {file} 2>/dev/null || echo 0); n=$((n + {step})); echo $n > {file}")
+        };
+        program(
+            "ssh",
+            &format!("{}; [ $n -gt {cuts} ] || exit 255", next("tries", 1)),
+        );
+        program("date", &format!("{}; echo $n", next("clock", seconds)));
+        program("sleep", "echo espera $1");
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(RETURNING.to_str().unwrap())
+            .args(["tanatl-ssh", mode, "ssh", "-t", "casa"])
+            .current_dir(dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(typed.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let tries = fs::read_to_string(dir.path().join("tries")).unwrap();
+        (
+            output.status.code(),
+            tries.trim().parse().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_cut_session_returns_alone_only_with_a_key_and_after_it_lasted() {
+        let (code, tries, text) = returning("auto", 6, 20, "");
+        assert_eq!((code, tries), (Some(0), 7));
+        assert!(!text.contains("Pulsa Entrar"), "{text}");
+        // A server that never answered waits for the user, and so does a password.
+        for (mode, seconds) in [("auto", 1), ("ask", 20)] {
+            let (code, tries, text) = returning(mode, 1, seconds, "\n");
+            assert_eq!((code, tries), (Some(0), 2), "{mode}");
+            assert!(text.contains("Pulsa Entrar") && !text.contains("espera"));
+            assert_eq!(returning(mode, 9, seconds, "").1, 1, "The tab was closed");
         }
     }
 }

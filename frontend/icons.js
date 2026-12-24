@@ -44,6 +44,7 @@
     folder: '<path d="M3 7V5h6l2 2h10v13H3z"/>',
     cloud: '<path d="M7 19a5 5 0 0 1-.6-10A6 6 0 0 1 18 8.5a5.3 5.3 0 0 1-.8 10.5z"/>',
     lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/>',
     pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
     image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-6 5 7"/>',

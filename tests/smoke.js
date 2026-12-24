@@ -673,7 +673,7 @@
       if(master.checked!==value)master.click();
       await waitFor(()=>!master.disabled&&CloudSync.enabled===value&&Boolean(netButton('Nube'))===value,'cloud preference and network navigation');
     }
-    function closeSettings(){settingsDialog.querySelector('button').click();}
+    function closeSettings(){settingsDialog.querySelector('.ui-dialog-accept').click();}
     check('Cloud is off by default and hidden in Red',!netButton('Nube')&&!(await api.cloudPairs()).enabled);
     await openSettings();
     check('Settings exposes an accessible cloud switch',master.getAttribute('role')==='switch'&&!master.checked);
@@ -1027,6 +1027,12 @@
     document.querySelector('#sidebar [data-on-click="navControl"]').click();
     await waitFor(()=>document.querySelectorAll('.cc-section').length===3,'control center');
     check('Control center offers servers, NAS and cloud from the sidebar',ct().path==='tanatl:panel'&&document.querySelector('#abar [data-on-click="up"]').disabled&&document.querySelectorAll('.cc-empty,.cc-grid').length===3);
+    focusedPane().el.querySelector('[data-key=phone]').click();
+    await waitFor(()=>document.querySelectorAll('.pl-dialog .pl-row').length===3,'phone link checks this computer');
+    check('Connect phone explains what this computer has',document.querySelector('.pl-dialog h2').textContent==='Conectar celular'&&!document.querySelector('.pl-code'));
+    [...document.querySelectorAll('.pl-dialog button')].find(b=>b.textContent==='Cerrar').click();
+    await waitFor(()=>!document.querySelector('.pl-dialog'),'phone link closes');
+    check('Closing Connect phone leaves no code or temporary key',(await api.stat(root+'/.ssh/authorized_keys')).ok===0);
     await goBack();await waitFor(()=>ct().path===root,'leave control center');
     await api.saveCfg('smoke', {text:'carmín', theme:'dvg'});
     check('Configuration persists', (await api.loadCfg('smoke', {})).text === 'carmín');

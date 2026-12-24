@@ -258,6 +258,10 @@ def main():
         external.write_text('#!/bin/sh\ntouch ' + shlex.quote(str(files / '.external-terminal')) + '\n')
         external.chmod(0o700)
         env['SHELL'] = str(terminal)
+        # The persistent terminals of the operator stay out of reach.
+        env['TMUX_TMPDIR'] = str(root)
+        for name in ('TMUX', 'TMUX_PANE'):
+            env.pop(name, None)
         env['PATH'] = str(commands) + os.pathsep + env.get('PATH', '')
         # The cloud tab must never inherit an operator's real Drive/WebDAV profiles.
         configured_fixture = os.environ.get('FLUENT_CLOUD_FIXTURE_CONFIG')
@@ -289,6 +293,12 @@ def main():
             finally:
                 stopped.set()
                 writer.join()
+        kept = []
+        if shutil.which('tmux'):
+            sessions = subprocess.run(['tmux', '-u', 'list-sessions', '-F', '#{session_name}|#{session_attached}|#{pane_current_path}'],
+                                      env=env, capture_output=True, text=True)
+            kept = sorted(sessions.stdout.splitlines())
+            subprocess.run(['tmux', 'kill-server'], env=env, capture_output=True)
         if not report.exists():
             raise SystemExit('No native report; see .artifacts/smoke-runtime.log')
         data = json.loads(report.read_text())
@@ -299,6 +309,12 @@ def main():
                 data.update(ok=False, error='The extracted ZIP member differs from the selected original')
             else:
                 data['results'].append('ZIP extraction preserves the selected original bytes')
+        if data.get('ok') and shutil.which('tmux'):
+            expected = [f'tanatl-2|0|{files / "nested"}', f'tanatl|0|{files / "nested/Terminal con espacios"}']
+            if kept != sorted(expected):
+                data.update(ok=False, error=f'Persistent terminals after closing: {kept}')
+            else:
+                data['results'].append('Persistent terminals keep running in their folders after Explorer closes')
         if data.get('ok') and extraction.exists():
             items = [p for p in extraction.iterdir() if p.name not in ('personal.txt', 'valid.zip', 'invalid.zip')]
             if ((extraction / 'personal.txt').read_bytes() != b'keep' or len(items) != 1

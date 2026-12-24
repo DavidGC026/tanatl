@@ -20,12 +20,36 @@ Basado en [ssfahim/fluent-explorer](https://github.com/ssfahim/fluent-explorer),
 **Centro de control**, debajo de Inicio en el panel de navegación, reúne tus servidores SSH, tu NAS y tus nubes. Usa los equipos guardados en **Red** y las cuentas de **Nube**: no hay que configurar nada aparte ni instalar programas en los servidores.
 
 - **Servidores (SSH):** CPU, memoria, disco más lleno, tiempo activo y contenedores. **Detalles** agrega todos los discos, arreglos RAID y ZFS, los servicios de systemd con fallos y los contenedores de Docker o Podman. Desde ahí puedes leer las últimas 200 líneas de un registro o reiniciar un servicio o contenedor, siempre con confirmación.
-- **Terminal** abre una sesión SSH en el panel inferior con el mismo acceso guardado. Si el equipo usa contraseña, la escribes en la terminal.
+- **Terminal** abre una sesión SSH en el panel inferior con el mismo acceso guardado. Si el equipo usa contraseña, la escribes en la terminal. Si el servidor tiene `tmux`, la sesión es persistente (ver [Terminal persistente](#terminal-persistente)).
 - **NAS y carpetas de red:** si el NAS responde y el espacio de las carpetas conectadas, incluidas las que monta el sistema por NFS o WebDAV.
 - **Google Drive y Nextcloud:** espacio usado, papelera, última sincronización y errores de cada carpeta vinculada. Si el servicio no informa su cuota, lo indica.
 - **Asuntos por revisar:** discos desde 85 %, memoria desde 90 %, carga alta, arreglos degradados, servicios o contenedores con problemas, nubes desde 90 % y equipos sin conexión.
 
 Tanatl comprueba los equipos al abrir la página (si pasó más de un minuto) o con **Comprobar ahora**; no consulta en segundo plano. Los equipos con montaje **Manual** sólo se contactan cuando lo pides. Leer algunos registros o reiniciar servicios exige que tu usuario tenga permiso en el servidor: Tanatl usa `sudo -n` y nunca guarda ni pide la contraseña de sudo.
+
+## Terminal persistente
+
+Con `tmux`, lo que corre en la terminal integrada (F4) sigue vivo al cerrar Tanatl. Al abrirla de nuevo vuelven las mismas pestañas, y el celular con Tanatl puede continuar la misma sesión.
+
+- Cerrar la ventana solo te desconecta. Cerrar la pestaña termina la sesión, y Tanatl pregunta antes si hay un programa corriendo.
+- La primera pestaña es la sesión `tanatl` y las demás `tanatl-2`, `tanatl-3`… Desde cualquier otra terminal: `tmux new -A -s tanatl`.
+- En las terminales SSH, si se corta la red Tanatl vuelve a entrar solo cuando el acceso usa llave. Con contraseña espera a que presiones Intro.
+- Las sesiones no sobreviven a un reinicio del equipo.
+- Se apaga en **Ajustes → Terminal persistente**. Sin `tmux`, la terminal funciona como antes.
+
+## Conectar celular
+
+**Centro de control → Conectar celular** deja lista la PC para Tanatl en Android, Android TV y iPhone.
+
+1. Revisa SSH, `tmux`, `wayvnc` y las direcciones de la PC en la red local y en Tailscale. Si falta algo, escribe el comando de instalación en la terminal integrada; la contraseña de administrador la pones ahí y Tanatl no la ve.
+2. Muestra un código QR. En el celular: **Bóveda SSH → Agregar → Conectar una PC**. También se puede copiar el código y pegarlo.
+3. Los dos equipos muestran el mismo número de seis cifras. Compáralo y acepta en la PC.
+
+El código vence en cinco minutos, sirve una vez y solo permite pedir la conexión: no abre una terminal. Cada celular usa su propia llave, que se agrega a `~/.ssh/authorized_keys` con la marca `tanatl:`. **Celulares conectados → Quitar acceso** borra solo esa línea; una sesión que ya esté abierta sigue hasta que se cierre.
+
+**Compartir el escritorio** muestra la pantalla con tus celulares conectados mientras tu sesión esté abierta. Usa `wayvnc` en un socket privado, sin abrir puertos: solo se llega por SSH. Funciona en Hyprland y en otros escritorios compatibles con `wayvnc`; no en GNOME, KDE ni XFCE.
+
+Si activas un firewall, permite el puerto de SSH (22) para tu red. Con la PC suspendida el celular no puede entrar.
 
 ## Centro de tareas y herramientas
 
@@ -162,6 +186,8 @@ npm start
 ```
 
 `wl-clipboard` permite interoperar con el portapapeles de archivos en Wayland. Sin él, copiar/pegar dentro de la app sigue disponible. `xdg-utils`, `gio` y un terminal instalado atienden la apertura externa.
+
+La terminal persistente usa `tmux`. Los paquetes de Tanatl lo instalan. **Conectar celular** necesita además el servidor de OpenSSH (`openssh` en Arch, `openssh-server` en Debian) y, para el escritorio, `wayvnc`.
 
 Dependencias opcionales en Arch/CachyOS: `gvfs`, `gvfs-smb` y `smbclient` para SMB; `avahi` para descubrimiento mDNS; `ffmpeg` para vídeo; `imagemagick` con libheif para AVIF/HEIF. En Debian: `gvfs-backends`, `gvfs-fuse`, `smbclient` y `avahi-utils`; para HEIF se requiere un ejecutable **`magick` de ImageMagick 7**. Sin alguna herramienta, la operación correspondiente informa el requisito. El descubrimiento sólo encuentra servidores que se anuncian; siempre se puede escribir un nombre o IP.
 

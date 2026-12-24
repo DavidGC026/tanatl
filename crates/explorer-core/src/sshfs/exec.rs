@@ -111,8 +111,12 @@ pub(crate) fn run(
 }
 
 /// Arguments of an interactive session for the integrated terminal, where the user
-/// answers any password or passphrase prompt.
-pub(crate) fn terminal(core: &ExplorerCore, server: &Value) -> Result<Vec<String>, Value> {
+/// answers any password or passphrase prompt. A persistent one opens in tmux.
+pub(crate) fn terminal(
+    core: &ExplorerCore,
+    server: &Value,
+    persistent: bool,
+) -> Result<Vec<String>, Value> {
     let loc = Location::parse(server, true)?;
     let _request = Request::acquire()?;
     let directory = storage_directory(core)?;
@@ -121,7 +125,12 @@ pub(crate) fn terminal(core: &ExplorerCore, server: &Value) -> Result<Vec<String
     if !loc.identity.is_empty() {
         key_options(core, &loc, &mut ssh)?;
     }
-    ssh.args(["-t", "-l", &loc.user, "--", &loc.host]);
+    ssh.arg("-t");
+    if persistent {
+        destination(&mut ssh, &loc, crate::tmux::REMOTE);
+    } else {
+        ssh.args(["-l", &loc.user, "--", &loc.host]);
+    }
     std::iter::once(ssh.get_program())
         .chain(ssh.get_args())
         .map(|arg| arg.to_str().map(str::to_owned))

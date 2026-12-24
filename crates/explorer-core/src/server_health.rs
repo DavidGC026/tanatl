@@ -62,7 +62,15 @@ pub(crate) fn call(
             reply(exec::run(core, server, PROBE, Duration::from_secs(40)).map(|text| report(&text)))
         }
         "serverTerminal" => {
-            reply(exec::terminal(core, server).map(|argv| json!({"ok":1,"argv":argv})))
+            let persistent = args.last().is_some_and(|o| o["persistent"] == true);
+            // Only a saved key can come back alone after a cut.
+            let keyed = server["identity"]
+                .as_str()
+                .is_some_and(|key| !key.is_empty());
+            reply(
+                exec::terminal(core, server, persistent)
+                    .map(|argv| json!({"ok":1,"argv":argv,"persistent":persistent,"keyed":keyed})),
+            )
         }
         "serverLog" => {
             let target = Target::parse(args)?;

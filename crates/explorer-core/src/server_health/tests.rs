@@ -315,6 +315,47 @@ fn a_saved_server_answers_over_a_real_ssh_session() {
     assert_eq!(argv[0], "ssh");
     assert!(argv.iter().any(|a| a == "StrictHostKeyChecking=yes"));
     assert_eq!(argv[argv.len() - 2..], ["--", "127.0.0.1"]);
+    // A persistent one goes into tmux there, and says so when the server has none.
+    let kept = core
+        .call("serverTerminal", json!([id, "Prueba", {"persistent":true}]))
+        .unwrap();
+    assert_eq!(
+        (&kept["persistent"], &kept["keyed"]),
+        (&json!(true), &json!(false))
+    );
+    let kept: Vec<String> = serde_json::from_value(kept["argv"].clone()).unwrap();
+    assert_eq!(kept[..argv.len()], argv[..]);
+    // Here the account that runs the test has another home, so ssh is told which key to use.
+    let open = || {
+        let output = std::process::Command::new(&kept[0])
+            .arg("-o")
+            .arg(format!(
+                "IdentityFile=\"{}\"",
+                home.join(".ssh/id_ed25519").display()
+            ))
+            .args(["-o", "IdentitiesOnly=yes"])
+            .args(&kept[1..])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    if !Path::new("/usr/bin/tmux").exists() {
+        let text = open();
+        assert!(text.contains("Este servidor no tiene tmux"), "{text}");
+    }
+    // A fake one, first in the PATH of this sshd: the sessions of the account are not touched.
+    tool("tmux", "echo \"tmux $*\"");
+    let text = open();
+    assert!(
+        text.contains("tmux -u new-session -A -s tanatl ; set mouse on"),
+        "{text}"
+    );
+    assert!(!text.contains("Este servidor no tiene tmux"), "{text}");
 
     // A replaced host key blocks the check instead of leaking anything to the new one.
     let known = base.join("config/sshfs/known_hosts");

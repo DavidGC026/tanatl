@@ -76,3 +76,22 @@
 .cc-detail>.cc-log{flex:1;min-height:0;overflow:auto;padding:14px;border:1px solid var(--bd);border-radius:11px;background:var(--bg);font:12px/1.55 ui-monospace,'Cascadia Code','JetBrains Mono',monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 @container(max-width:430px){.cc-attention-item>span:nth-of-type(2){white-space:normal;overflow-wrap:anywhere}.cc-overview{padding:16px}.cc-card{padding:14px}}
 .nr-shortcut .ico-action{width:18px}
+.cc-page .nr-heading .cc-actions{margin:0}.cc-phone{display:inline-flex;align-items:center;gap:7px}
+
+/* «Conectar celular» */
+.pl-dialog{width:min(620px,calc(100vw - 32px));--ok:#0b7a3b;--warn:#8a5a00}
+:is(.dark,.dvg) .pl-dialog{--ok:#6fcf97;--warn:#f0c052}
+.pl-body{display:grid;gap:14px}.pl-body h2{margin:0;font-size:18px}.pl-body h2:focus-visible{outline:none}.pl-body h3{font-size:14px;font-weight:600}
+.pl-list{display:grid;gap:8px;list-style:none;font-size:13px}
+.pl-row{display:grid;grid-template-columns:auto minmax(130px,auto) minmax(0,1fr);align-items:center;gap:10px}.pl-row>span:last-child{color:var(--t2)}
+.pl-command{padding:10px 12px;border:1px solid var(--bd);border-radius:9px;background:var(--bg);font:12px/1.55 ui-monospace,'JetBrains Mono',monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.pl-scan{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:20px}
+.pl-code{width:300px;height:300px;border-radius:10px;image-rendering:pixelated}
+.pl-help{display:grid;gap:12px;min-width:0}.pl-steps{display:grid;gap:10px;padding-left:20px;font-size:13px;line-height:1.5}
+.ui-dialog .pl-number{font-size:44px;font-weight:600;letter-spacing:.06em;line-height:1.2;text-align:center;color:var(--tx);font-variant-numeric:tabular-nums}
+.ui-dialog .pl-notice{padding:10px 12px;border:1px solid var(--bd);border-radius:9px;background:var(--bg);color:var(--tx)}.ui-dialog .pl-notice.pl-good{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,var(--sf))}.ui-dialog .pl-error{color:var(--warn)}
+.pl-phones{display:grid;gap:10px}.pl-phone{display:flex;align-items:center;gap:12px;min-width:0}.pl-phone .nr-secondary{flex:none;padding:5px 10px;font-size:12px}
+.pl-desktop{display:grid;gap:4px}.pl-dialog .settings-option{display:flex;align-items:center;gap:10px;color:var(--tx);cursor:pointer}.pl-dialog input[type=checkbox]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--ac)}
+.pl-dialog :is(button,input):focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.pl-dialog .ui-dialog-actions{flex-wrap:wrap}.pl-dialog [aria-disabled=true]{opacity:.55;cursor:default}
+@media(max-width:560px){.pl-scan{grid-template-columns:minmax(0,1fr);justify-items:center}}

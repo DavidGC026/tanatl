@@ -1,0 +1,18 @@
+# Desktop for the phones linked with «Conectar celular». It is off until the user turns
+# it on there. It listens on a private socket, never on a port: from outside, only
+# `tanatl --desktop-link` reaches it, through SSH.
+[Unit]
+Description=Escritorio de Tanatl para los celulares conectados
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+RuntimeDirectory=tanatl-escritorio
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/wayvnc --config=/dev/null --socket=%t/tanatl-escritorio/control.sock --unix-socket %t/tanatl-escritorio/vnc.sock
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

@@ -82,18 +82,19 @@
     return on;
   };
   const api = {};
-  const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','getAppsForFile','openWith','setDefaultApp','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
+  const methods = ['readdir','readdirPaged','listImages','scanImages','getThumb','getVideoThumb','getCachedThumbs','generateThumbBatch','cancelThumbBatch','newBatchId','imageUrl','displayImage','homedir','quickPaths','openFile','trash','rename','smartRename','copy','smartCopy','moveTo','copyFile','mkdir','stat','openTerminal','endTerminal','getAppsForFile','openWith','setDefaultApp','getSortedList','clipSet','clipGet','loadCfg','saveCfg','sessionSave','sessionLoad','memoryLoad','memorySave','memoryCacheFolder','memorySyncFolder','netListMounted','getResourceUsage','clearThumbQueue','logClient','reportViewer'];
   const thumbnailMethods = new Set(['getThumb','getVideoThumb']);
   methods.push('resourcePolicy','netMount','netProbe','netEnumShares','netScan','netTest','netTrustHost','netStatus','netUnmount','quickPreview','videoPrepare','videoRelease','transferStart','transferList','transferCancel','transferRetry','transferResolve','permanentDelete');
   methods.push('taskList','taskCancel','taskDetach','toolCatalog','automationList','automationSave','automationRemove','automationRun','automationMode','netServerDetails','setToolEnabled','analyzeFiles','conversionCapabilities','checkConversion','convertFiles','desktopTool','toolPreference','transferPause','transferResume','transferSave');
   methods.push('folderEntries','zipPhotoList','zipPhotoPreview','zipPhotoExtract','appInfo','indexPrivacyCriteria','semanticProviderIdentity');
   methods.push('undo','undoStatus','bulkRenamePreview','bulkRename','trashList','trashRestore','trashEmpty','archive','deviceList','deviceMount','deviceUnmount','computerDrives','folderSpace');
   const valueMethods = new Set(['listImages','scanImages','getAppsForFile','imageUrl','displayImage','homedir','quickPaths','loadCfg','sessionLoad','memoryLoad','getSortedList','clipGet','netListMounted','getResourceUsage','getCachedThumbs','generateThumbBatch']);
-  const launchMethods = new Set(['openFile','openTerminal','openWith']);
+  const launchMethods = new Set(['openFile','openTerminal','endTerminal','openWith']);
   // Other Explorer windows reload these after a successful write instead of overwriting it later.
   methods.push('netRecentRemove','netPinSet','netFolderOpen','netServers','netServerOpen','netServerSave','netServerPolicy','netServerForget','netServerRemove','netKeys','netKeyCreate','netKeyUnlock');
   methods.push('cloudSetEnabled','cloudAccounts','cloudSetupBegin','cloudSetupCancel','cloudSetup','cloudFolders','cloudPairs','cloudAdd','cloudRun','cloudAutomatic','cloudRemove');
   methods.push('serverHealth','serverLog','serverRestart','serverTerminal','netSpace','cloudUsage');
+  methods.push('phoneStatus','phoneStart','phoneWait','phoneAnswer','phoneCancel','phoneRemove','phonePrepare','desktopShare');
   methods.push('cloudPreview','cloudHistory','cloudBackups','cloudBackupFiles','cloudBackupDelete','cloudBackupPolicy');
   const sharedConfig = {
     setToolEnabled: () => 'tool-registry',

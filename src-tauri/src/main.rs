@@ -35,6 +35,8 @@ struct Runtime {
     next_photo: AtomicU64,
     next_window: AtomicU64,
     cache_gate: Arc<tauri::async_runtime::Mutex<()>>,
+    /// Window that shows the code of «Conectar celular».
+    linking: Mutex<Option<String>>,
 }
 
 impl Runtime {
@@ -460,7 +462,31 @@ async fn backend_call(
     if method == "openTerminal" {
         let path = args[0].as_str().unwrap_or_default().to_owned();
         let toggle = args[1].as_bool().unwrap_or(false);
-        return Ok(terminal::open(&window, path, toggle)
+        let persistent = args[2].as_bool().unwrap_or(false);
+        return Ok(terminal::open(&window, path, toggle, persistent)
+            .await
+            .unwrap_or_else(|error| json!({"ok":0,"error":error})));
+    }
+    if method == "phonePrepare" {
+        let core = runtime.core.clone();
+        let command = tauri::async_runtime::spawn_blocking(move || {
+            explorer_core::phone_link::setup_command(&core)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(match command {
+            Some(command) => terminal::prepare(&window, command)
+                .await
+                .unwrap_or_else(|error| json!({"ok":0,"error":error})),
+            None => json!({"ok":1,"ready":true}),
+        });
+    }
+    if method == "phoneStart" {
+        *runtime.linking.lock().unwrap() = Some(window.label().to_owned());
+    }
+    if method == "endTerminal" {
+        let name = args[0].as_str().unwrap_or_default().to_owned();
+        return Ok(terminal::end(name)
             .await
             .unwrap_or_else(|error| json!({"ok":0,"error":error})));
     }
@@ -481,6 +507,8 @@ async fn backend_call(
             id: id.as_str().unwrap_or_default().into(),
             name: name.as_str().unwrap_or("Servidor").into(),
             argv: serde_json::from_value(session["argv"].clone()).map_err(|e| e.to_string())?,
+            persistent: session["persistent"] == true,
+            keyed: session["keyed"] == true,
         };
         return Ok(terminal::open_server(&window, home, server)
             .await
@@ -727,6 +755,22 @@ fn main() {
         );
         return;
     }
+    // What sshd runs for a phone: see `phone_link` and `desktop_link` in the core.
+    let mut args = std::env::args().skip(1);
+    let linked = match args.next().as_deref() {
+        Some("--link-phone") => Some(explorer_core::phone_link::relay(
+            &args.next().unwrap_or_default(),
+        )),
+        Some("--desktop-link") => Some(explorer_core::desktop_link::relay()),
+        _ => None,
+    };
+    if let Some(result) = linked {
+        if let Err(error) = result {
+            eprintln!("Tanatl: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     explorer_core::archive_worker();
     // Mismo nombre que el .desktop: así Wayland (app_id) y X11 (WM_CLASS) agrupan la
     // ventana con su lanzador sin importar cómo se haya llamado el binario.
@@ -773,6 +817,7 @@ fn main() {
         next_photo: AtomicU64::new(1),
         next_window: AtomicU64::new(1),
         cache_gate: Arc::new(tauri::async_runtime::Mutex::new(())),
+        linking: Default::default(),
     });
     let cwd = std::env::current_dir().unwrap_or_default();
     let (requested, devices) = split_args(std::env::args().skip(1), &cwd);
@@ -833,6 +878,9 @@ fn main() {
             if let Err(e) = runtime.triggers.reload(runtime.core.clone()) {
                 eprintln!("Disparadores de automatización: {e}");
             }
+            // Aquí la instancia única ya descartó un segundo proceso, que borraría el
+            // código que muestra el primero.
+            explorer_core::phone_link::sweep(&runtime.core);
             // Después de install: el monitor de volúmenes de GIO nace en el hilo principal.
             open_devices(app.handle(), devices);
             if let Some(window) = app.get_webview_window("main") {
@@ -861,6 +909,9 @@ fn main() {
                 runtime.photos.lock().unwrap().remove(window.label());
                 runtime.videos.release(window.label(), None);
                 runtime.tasks.cancel_owner(window.label(), None);
+                if runtime.linking.lock().unwrap().as_deref() == Some(window.label()) {
+                    explorer_core::phone_link::stop(&runtime.core);
+                }
             }
         });
     #[cfg(any(debug_assertions, feature = "qa"))]
@@ -926,6 +977,13 @@ mod policy_tests {
         for method in [
             "desktopTool",
             "openTerminal",
+            "endTerminal",
+            "phoneStatus",
+            "phoneStart",
+            "phoneAnswer",
+            "phoneRemove",
+            "phonePrepare",
+            "desktopShare",
             "analyzeFiles",
             "netServers",
             "serverRestart",

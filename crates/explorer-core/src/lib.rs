@@ -8,6 +8,7 @@ mod clipboard;
 mod cloud;
 pub mod connections;
 pub mod conversion;
+pub mod desktop_link;
 mod desktop_tools;
 mod devices;
 mod drives;
@@ -24,6 +25,7 @@ mod network_keys;
 mod network_servers;
 mod partial_copy;
 pub mod performance;
+pub mod phone_link;
 pub mod portable;
 mod quick_preview;
 pub mod search;
@@ -32,6 +34,7 @@ mod sshfs;
 mod storage;
 #[cfg(test)]
 mod test_support;
+pub mod tmux;
 mod tool_registry;
 mod transfers;
 pub mod visual_compare;
@@ -66,6 +69,7 @@ pub struct ExplorerCore {
     listings: Mutex<files::Listings>,
     clipboard: Mutex<Value>,
     servers: network_servers::State,
+    phones: phone_link::State,
     cloud: cloud::State,
     transfers: transfers::TransferManager,
     // Admission and unmount share this lock so an idle mount cannot become busy mid-unmount.
@@ -136,6 +140,7 @@ impl ExplorerCore {
             listings: Default::default(),
             clipboard: Mutex::new(json!({"paths":[],"action":"","scope":"app"})),
             servers: Default::default(),
+            phones: Default::default(),
             cloud: Default::default(),
             transfers,
             network_lifecycle: Mutex::new(()),
@@ -190,6 +195,12 @@ impl ExplorerCore {
         }
         if let Some(result) = network_servers::call(self, method, args) {
             return result;
+        }
+        if let Some(result) = phone_link::call(self, method, args) {
+            return result;
+        }
+        if method == "desktopShare" {
+            return desktop_link::share(args.first() == Some(&json!(true)));
         }
         if let Some(result) = network_keys::call(self, method, args) {
             return result;

@@ -15,7 +15,7 @@ const scriptOf = name => [...read(`frontend/${name}`).matchAll(/<script\b([^>]*)
 for (const name of ['explorer.html', 'photos.html']) new vm.Script(scriptOf(name), { filename:name });
 new vm.Script(read('frontend/bridge.js'), { filename:'bridge.js' });
 new vm.Script(read('frontend/dialogs.js'), { filename:'dialogs.js' });
-for(const file of ['escape.js','delegation.js','cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','computer-view.js','control-center.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
+for(const file of ['escape.js','delegation.js','cloud-sync.js','transfers.js','network-management.js','quick-preview.js','file-tools.js','computer-view.js','control-center.js','phone-link.js','virtual-folders.js','power-tools.js'])new vm.Script(read('frontend/'+file),{filename:file});
 for(const name of ['explorer.html','photos.html','file-conversion.js','visual-comparison.js'])assert(!/\b(?:prompt|confirm|alert)\(/.test(scriptOf(name)),`${name} must use asynchronous app dialogs`);
 
 const events = new Map();
@@ -154,6 +154,8 @@ assert.equal(context.virtualIcon('tanatl:panel'),'server');
 // Server replies must never reach innerHTML: only the bundled icons may.
 for(const [,value] of read('frontend/control-center.js').matchAll(/\.innerHTML=([^;]+);/g))assert.match(value,/^DvgIcons\.(?:action|asset)\(/);
 assert(!/setInterval|setTimeout/.test(read('frontend/control-center.js')),'El Centro de control no debe sondear en segundo plano');
+for(const [,value] of read('frontend/phone-link.js').matchAll(/\.innerHTML=([^;]+);/g))assert.match(value,/^DvgIcons\.action\(/);
+assert(!/setInterval|setTimeout|console\.|saveCfg/.test(read('frontend/phone-link.js')),'«Conectar celular» no debe sondear, registrar ni guardar el código');
 context.sel({},'/preview/first.txt');
 assert.equal(previewSelection[0].name,'first.txt','Click selection must update the side panel');
 assert.equal(previewFolder,'/preview');

@@ -141,6 +141,10 @@ body.dragging,body.dragging *{cursor:grabbing!important}
   <h2 id="settings-title">Ajustes</h2>
   <h3>Apariencia</h3>
   <label class="settings-option settings-theme" for="themeSelect">Tema<select id="themeSelect" data-on-change="theme"><option value="light">Claro</option><option value="dark">Oscuro</option><option value="dvg">DVG OS</option></select></label>
+  <h3>Terminal</h3>
+  <label class="settings-option"><input id="terminal-persistent" type="checkbox" role="switch" aria-describedby="terminal-hint" data-on-change="terminalSetting">Terminal persistente</label>
+  <p id="terminal-hint">Tus programas siguen al cerrar Tanatl, y puedes continuar desde tu celular. Se detienen al apagar o reiniciar el equipo.</p>
+  <button type="button" class="nr-secondary" data-on-click="connectPhone">Conectar celular…</button>
   <h3>Sincronización en la nube</h3>
   <label class="settings-option"><input id="cloud-enabled" type="checkbox" role="switch" aria-describedby="cloud-hint" data-on-change="cloudSetting">Activar Google Drive y Nextcloud</label>
   <p id="cloud-hint">Muestra Nube en Red para vincular y sincronizar carpetas.</p>
@@ -166,6 +170,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 <script src="network-view.js"></script>
 <script src="computer-view.js"></script>
 <script src="control-center.js"></script>
+<script src="phone-link.js"></script>
 <script src="file-tools.js"></script>
 <script src="virtual-folders.js"></script>
 
@@ -269,9 +274,13 @@ async function init(){
   api.onFolderChanged(folderChanged);
   api.onResourceWindows(()=>applyPerformance().catch(showAppError));
   api.onTerminalState(state=>{
-    terminalVisible=state.visible;
-    document.getElementById('terminal-here')?.setAttribute('aria-pressed',String(terminalVisible));
+    if('visible' in state){
+      terminalVisible=state.visible;
+      document.getElementById('terminal-here')?.setAttribute('aria-pressed',String(terminalVisible));
+    }
+    if(state.ending)endTerminal(state.ending).catch(showAppError);
     if(state.error)showAppError(state.error);
+    if(state.setup)PhoneLink.prepared();
   });
   wireSearch(); // install the streaming-search IPC listeners once
   // Independent reads share the same startup barrier before migration.
@@ -599,7 +608,7 @@ const menuActions={
   cacheFolder:()=>toggleCacheFolder(),
   clearSession:()=>clearSession(),
   props:d=>showProps(d.path),
-  settings:()=>CloudSync.openSettings(),
+  settings:()=>openSettings(),
   barMenu:d=>{openBarMenu(d.menu,document.querySelector(`#toolbar [data-menu="${d.menu}"]`));},
   refresh:()=>refreshPane(),
   paste:()=>pasteHere(),
@@ -1487,7 +1496,15 @@ function openItem(path,isDir){
 function openTerminalHere(path=ct()?.path,toggle=false){
   hideCtx();
   if(toggle&&terminalVisible||path?.startsWith('/')&&!isVirtualPage(path))
-    return api.openTerminal(path||'',toggle).catch(showAppError);
+    return api.openTerminal(path||'',toggle,settings.persistentTerminal!==false).catch(showAppError);
+}
+function openSettings(){
+  document.getElementById('terminal-persistent').checked=settings.persistentTerminal!==false;
+  return CloudSync.openSettings();
+}
+async function endTerminal({name,program}){
+  const message=`Se detendrá «${program}».\n\nPara dejarlo corriendo, oculta la terminal con F4 o cierra Tanatl.`;
+  if(await uiConfirm(message,{title:'Terminar sesión',acceptLabel:'Terminar'}))await api.endTerminal(name);
 }
 function openInPhotos(path){
   const tab=ct();
@@ -2185,10 +2202,12 @@ function hideCtx(){
     winMax:()=>api.winMax(),
     closeWindow:()=>doClose(),
     showTransfers:()=>{Transfers.show();},
-    openSettings:()=>CloudSync.openSettings(),
+    openSettings:()=>openSettings(),
     // Explorer shortcuts stay outside the settings dialog.
     keepKeys:e=>{e.stopPropagation();},
     cloudSetting:(e,n)=>CloudSync.changeSetting(n),
+    connectPhone:()=>{document.getElementById('app-settings').close();PhoneLink.open();},
+    terminalSetting:(e,n)=>{settings.persistentTerminal=n.checked;saveSettings().catch(showAppError);},
     openPerformance:(e,n)=>{n.closest('dialog').close();return PowerTools.open(null,'performance');},
     newTab:()=>{addTab(ct().path);},
     toggleSplit:()=>{toggleSplit();},
